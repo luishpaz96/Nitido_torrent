@@ -6,12 +6,14 @@
 
 #![forbid(unsafe_code)]
 
+pub mod ajustes;
 pub mod asociar;
 pub mod bencode;
 mod conexion;
 mod dht;
 pub mod disco;
 pub mod guardado;
+pub mod idioma;
 pub mod instancia;
 pub mod magnet;
 pub mod meta;

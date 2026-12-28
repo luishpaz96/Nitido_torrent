@@ -3,6 +3,8 @@
 //! Los datos vienen de desconocidos, así que hay límites de profundidad y de
 //! cantidad de elementos para que nadie pueda agotar la memoria.
 
+use crate::idioma::Texto;
+use crate::tr;
 use std::collections::BTreeMap;
 
 const MAX_PROFUNDIDAD: u32 = 32;
@@ -51,11 +53,11 @@ struct Lector<'a> {
     info: Option<(usize, usize)>,
 }
 
-type R<T> = Result<T, String>;
+type R<T> = Result<T, Texto>;
 
 impl<'a> Lector<'a> {
     fn actual(&self) -> R<u8> {
-        self.d.get(self.i).copied().ok_or_else(|| "datos incompletos".to_string())
+        self.d.get(self.i).copied().ok_or_else(|| tr!("datos incompletos", "incomplete data"))
     }
 
     fn numero_hasta(&mut self, fin: u8) -> R<i64> {
@@ -64,21 +66,21 @@ impl<'a> Lector<'a> {
             .iter()
             .take(21)
             .position(|&c| c == fin)
-            .ok_or("número sin terminar")?;
-        let texto = std::str::from_utf8(&resto[..largo]).map_err(|_| "número inválido")?;
+            .ok_or_else(|| tr!("número sin terminar", "unterminated number"))?;
+        let texto = std::str::from_utf8(&resto[..largo]).map_err(|_| tr!("número inválido", "invalid number"))?;
         if texto.starts_with('+') {
-            return Err("número inválido".into());
+            return Err(tr!("número inválido", "invalid number"));
         }
-        let n = texto.parse::<i64>().map_err(|_| "número inválido")?;
+        let n = texto.parse::<i64>().map_err(|_| tr!("número inválido", "invalid number"))?;
         self.i += largo + 1;
         Ok(n)
     }
 
     fn cadena(&mut self) -> R<&'a [u8]> {
         let n = self.numero_hasta(b':')?;
-        let n = usize::try_from(n).map_err(|_| "longitud negativa")?;
+        let n = usize::try_from(n).map_err(|_| tr!("longitud negativa", "negative length"))?;
         if n > self.d.len() - self.i {
-            return Err("cadena más larga que los datos".into());
+            return Err(tr!("cadena más larga que los datos", "string longer than the data"));
         }
         let s = &self.d[self.i..self.i + n];
         self.i += n;
@@ -88,7 +90,7 @@ impl<'a> Lector<'a> {
     fn valor(&mut self, prof: u32) -> R<Valor> {
         self.elementos += 1;
         if prof > MAX_PROFUNDIDAD || self.elementos > MAX_ELEMENTOS {
-            return Err("estructura demasiado grande".into());
+            return Err(tr!("estructura demasiado grande", "structure too large"));
         }
         match self.actual()? {
             b'i' => {
@@ -120,7 +122,7 @@ impl<'a> Lector<'a> {
                 Ok(Valor::Dicc(m))
             }
             b'0'..=b'9' => Ok(Valor::Bytes(self.cadena()?.to_vec())),
-            _ => Err("no es bencode".into()),
+            _ => Err(tr!("no es bencode", "not bencode")),
         }
     }
 }
@@ -137,7 +139,7 @@ pub fn decodificar(d: &[u8]) -> R<(Valor, usize)> {
 pub fn decodificar_torrent(d: &[u8]) -> R<(Valor, &[u8])> {
     let mut l = Lector { d, i: 0, elementos: 0, info: None };
     let v = l.valor(0)?;
-    let (a, b) = l.info.ok_or("el archivo .torrent no tiene sección info")?;
+    let (a, b) = l.info.ok_or_else(|| tr!("el archivo .torrent no tiene sección info", "the .torrent file has no info section"))?;
     Ok((v, &d[a..b]))
 }
 

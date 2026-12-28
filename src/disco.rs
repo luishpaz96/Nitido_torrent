@@ -4,6 +4,8 @@
 //!   nombre definitivo cuando todas sus piezas pasaron la comprobación SHA-1.
 //! * Nunca se sobrescribe un archivo que ya existía con otro contenido.
 
+use crate::idioma::Texto;
+use crate::tr;
 use crate::meta::{sha1, Meta};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
@@ -91,7 +93,7 @@ impl Disco {
         if fin.exists() {
             return Err(io::Error::new(
                 io::ErrorKind::AlreadyExists,
-                format!("ya existe «{}»; no se sobrescribe", fin.display()),
+                tr!("ya existe «{}»; no se sobrescribe", "“{}” already exists; it won't be overwritten", fin.display()),
             ));
         }
         if let Ok(f) = File::open(&parcial) {
@@ -103,7 +105,7 @@ impl Disco {
     }
 
     /// Mira qué hay ya en disco, para continuar una descarga a medias.
-    pub fn revisar(&self, mut avance: impl FnMut(usize) -> bool) -> Result<Revision, String> {
+    pub fn revisar(&self, mut avance: impl FnMut(usize) -> bool) -> Result<Revision, Texto> {
         let m = &self.meta;
         let n = m.piezas();
         let mut candidato = vec![false; m.archivos.len()];
@@ -126,9 +128,9 @@ impl Disco {
                 Ok(_) => return Err(self.conflicto(i)),
                 Err(_) if a.largo == 0 => {
                     if let Some(d) = fin.parent() {
-                        fs::create_dir_all(d).map_err(|e| e.to_string())?;
+                        fs::create_dir_all(d)?;
                     }
-                    OpenOptions::new().write(true).create_new(true).open(&fin).map_err(|e| e.to_string())?;
+                    OpenOptions::new().write(true).create_new(true).open(&fin)?;
                     candidato[i] = true;
                 }
                 Err(_) => hay[i] = self.parcial_de(i).is_file(),
@@ -137,7 +139,7 @@ impl Disco {
         let mut r = Revision { lista: vec![false; n], servible: vec![false; n] };
         for p in 0..n {
             if !avance(p) {
-                return Err("detenido".into());
+                return Err(tr!("detenido", "stopped"));
             }
             let largo = m.largo_de(p);
             let tramos = m.tramos(p, 0, largo);
@@ -166,10 +168,12 @@ impl Disco {
         Ok(r)
     }
 
-    fn conflicto(&self, i: usize) -> String {
-        format!(
+    fn conflicto(&self, i: usize) -> Texto {
+        let ruta = self.final_de(i);
+        tr!(
             "Ya existe «{}» con otro contenido. Muévelo o cámbiale el nombre y vuelve a intentarlo.",
-            self.final_de(i).display()
+            "\u{201c}{}\u{201d} already exists with different content. Move or rename it and try again.",
+            ruta.display()
         )
     }
 }

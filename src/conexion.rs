@@ -3,6 +3,8 @@
 //! Dos hilos por conexión: éste lee y decide; otro sólo escribe, para que un
 //! peer lento recibiendo no frene lo que nos está enviando.
 
+use crate::idioma::Texto;
+use crate::tr;
 use crate::bencode::{a_bytes, decodificar, dicc, Valor};
 use crate::meta::{sha1, Meta};
 use crate::red::{candado, peers_v4, peers_v6};
@@ -54,23 +56,23 @@ enum Salida {
 
 /// Por qué termina una conexión.
 enum Corte {
-    Normal(String),
-    Vetar(String),
+    Normal(Texto),
+    Vetar(Texto),
 }
 
 impl From<std::io::Error> for Corte {
     fn from(e: std::io::Error) -> Self {
-        Corte::Normal(e.to_string())
+        Corte::Normal(tr!("{e}", "{e}"))
     }
 }
 
 type R<T> = Result<T, Corte>;
 
-fn adios<T>(s: &str) -> R<T> {
-    Err(Corte::Normal(s.into()))
+fn adios<T>(s: Texto) -> R<T> {
+    Err(Corte::Normal(s))
 }
-fn trampa<T>(s: &str) -> R<T> {
-    Err(Corte::Vetar(s.into()))
+fn trampa<T>(s: Texto) -> R<T> {
+    Err(Corte::Vetar(s))
 }
 
 struct Conexion {
@@ -147,16 +149,16 @@ fn leer_saludo(s: &mut TcpStream, limite: Duration) -> R<([u8; 8], [u8; 20], [u8
     let mut n = 0;
     while n < 68 {
         match s.read(&mut b[n..]) {
-            Ok(0) => return adios("cerró sin saludar"),
+            Ok(0) => return adios(tr!("cerró sin saludar", "closed without a handshake")),
             Ok(k) => n += k,
             Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {}
             Err(e) => return Err(e.into()),
         }
         if n >= 20 && &b[..20] != PROTOCOLO {
-            return adios("no habla BitTorrent sin cifrar");
+            return adios(tr!("no habla BitTorrent sin cifrar", "doesn't speak unencrypted BitTorrent"));
         }
         if n < 68 && Instant::now() > hasta {
-            return adios("no saluda");
+            return adios(tr!("no saluda", "no handshake"));
         }
     }
     Ok((b[20..28].try_into().unwrap(), b[28..48].try_into().unwrap(), b[48..68].try_into().unwrap()))
@@ -169,7 +171,7 @@ pub fn saliente(t: Arc<Torrent>, dir: SocketAddr, id: u64, ficha: Arc<Ficha>) {
         s.write_all(&saludo(&t))?;
         let (ext, hash, su_id) = leer_saludo(&mut s, Duration::from_secs(10))?;
         if hash != t.magnet.info_hash {
-            return trampa("responde por otro torrent");
+            return trampa(tr!("responde por otro torrent", "answers for a different torrent"));
         }
         conversar(&t, id, &ficha, s, ext, su_id)
     })();
@@ -195,18 +197,18 @@ pub fn entrante(ses: &Sesion, mut s: TcpStream) {
 fn cerrar(t: &Torrent, id: u64, ficha: &Ficha, r: R<()>) {
     candado(&t.peers).remove(&id);
     let (motivo, vetar) = match r {
-        Ok(()) => ("fin".to_string(), false),
+        Ok(()) => (tr!("fin", "end"), false),
         Err(Corte::Normal(m)) => (m, false),
         Err(Corte::Vetar(m)) => (m, true),
     };
-    t.anotar(|| format!("{}: {motivo}{}", ficha.dir, if vetar { " (vetado)" } else { "" }));
+    t.anotar(|| format!("{}: {motivo}{}", ficha.dir, if vetar { tr!(" (vetado)", " (banned)").to_string() } else { String::new() }));
     let util = ficha.bajado.load(SeqCst) + ficha.subido.load(SeqCst) > 0;
     t.peer_termino(ficha.dir, util, vetar || ficha.vetado.load(SeqCst));
 }
 
 fn conversar(t: &Arc<Torrent>, id: u64, ficha: &Arc<Ficha>, s: TcpStream, ext: [u8; 8], su_id: [u8; 20]) -> R<()> {
     if su_id == t.peer_id {
-        return trampa("somos nosotros mismos");
+        return trampa(tr!("somos nosotros mismos", "that's ourselves"));
     }
     s.set_nodelay(true)?;
     s.set_read_timeout(Some(Duration::from_millis(200)))?;
@@ -272,7 +274,7 @@ fn conversar(t: &Arc<Torrent>, id: u64, ficha: &Arc<Ficha>, s: TcpStream, ext: [
     }
     while t.activo() {
         if ficha.vetado.load(SeqCst) {
-            return trampa("envió datos corruptos");
+            return trampa(tr!("envió datos corruptos", "sent corrupt data"));
         }
         c.recibir()?;
         while let Some((a, b)) = c.siguiente()? {
@@ -346,7 +348,7 @@ fn nombre_de_id(id: &[u8; 20]) -> String {
 fn u32_en(b: &[u8], i: usize) -> R<usize> {
     match b.get(i..i + 4) {
         Some(x) => Ok(u32::from_be_bytes(x.try_into().unwrap()) as usize),
-        None => trampa("mensaje cortado"),
+        None => trampa(tr!("mensaje cortado", "truncated message")),
     }
 }
 
@@ -399,7 +401,7 @@ impl Conexion {
         }
         let mut tmp = [0u8; 65536];
         match self.s.read(&mut tmp) {
-            Ok(0) => adios("cerró la conexión"),
+            Ok(0) => adios(tr!("cerró la conexión", "closed the connection")),
             Ok(n) => {
                 self.buf.extend_from_slice(&tmp[..n]);
                 self.ultimo_recibido = Instant::now();
@@ -419,7 +421,7 @@ impl Conexion {
             }
             let n = u32_en(resto, 0)?;
             if n > MAX_MENSAJE {
-                return trampa("mensaje desmesurado");
+                return trampa(tr!("mensaje desmesurado", "oversized message"));
             }
             if resto.len() < 4 + n {
                 return Ok(None);
@@ -452,7 +454,7 @@ impl Conexion {
             4 => {
                 let p = u32_en(c, 0)?;
                 if p >= self.t.meta.get().map_or(8 << 20, |m| m.piezas()) {
-                    return trampa("anuncia una pieza que no existe");
+                    return trampa(tr!("anuncia una pieza que no existe", "announces a piece that doesn't exist"));
                 }
                 if self.bits.len() <= p / 8 {
                     self.bits.resize(p / 8 + 1, 0);
@@ -482,7 +484,7 @@ impl Conexion {
                     && (1..=128 << 10).contains(&p.largo)
                     && p.desde + p.largo <= meta.largo_de(p.pieza);
                 if !cabe {
-                    return trampa("pide datos imposibles");
+                    return trampa(tr!("pide datos imposibles", "asks for impossible data"));
                 }
                 let puede = !self.lo_ahogo.load(SeqCst)
                     && candado(&self.t.selector).as_ref().is_some_and(|s| s.puede_servir(p.pieza));
@@ -504,14 +506,14 @@ impl Conexion {
     }
 
     fn bloque(&mut self, pieza: usize, desde: usize, d: &[u8]) -> R<()> {
-        let Some(meta) = self.t.meta.get().cloned() else { return trampa("envía datos sin pedirlos") };
+        let Some(meta) = self.t.meta.get().cloned() else { return trampa(tr!("envía datos sin pedirlos", "sends data nobody asked for")) };
         let p = Pedido { pieza, desde, largo: d.len() };
         let valido = pieza < meta.piezas()
             && desde % BLOQUE == 0
             && desde < meta.largo_de(pieza)
             && d.len() == BLOQUE.min(meta.largo_de(pieza) - desde);
         if !valido {
-            return trampa("envía un bloque que nadie pidió");
+            return trampa(tr!("envía un bloque que nadie pidió", "sends a block nobody asked for"));
         }
         match self.pendientes.iter().position(|x| *x == p) {
             Some(i) => {
@@ -521,7 +523,7 @@ impl Conexion {
                 // Puede llegar tarde algo que ya cancelamos; si abusa, fuera.
                 self.sobrantes += 1;
                 if self.sobrantes > 2000 {
-                    return adios("envía demasiado sin pedirlo");
+                    return adios(tr!("envía demasiado sin pedirlo", "sends too much unrequested data"));
                 }
             }
         }
@@ -543,7 +545,7 @@ impl Conexion {
     fn pieza_completa(&mut self, meta: &Meta, p: usize, datos: &[u8], autores: &[u64]) {
         let t = &self.t;
         if sha1(datos) != meta.huellas[p] {
-            t.anotar(|| format!("pieza {p} corrupta; se descarta y se vuelve a pedir"));
+            t.anotar(|| tr!("pieza {p} corrupta; se descarta y se vuelve a pedir", "piece {p} corrupt; discarded and requested again"));
             if let Some(s) = candado(&t.selector).as_mut() {
                 s.rechazar(p, autores.len() > 1);
             }
@@ -551,13 +553,13 @@ impl Conexion {
         }
         let disco = t.disco.get().expect("hay selector sin disco");
         if let Err(e) = disco.escribir(p, datos) {
-            return t.fallar(format!("No se pudo escribir en disco: {e}"));
+            return t.fallar(tr!("No se pudo escribir en disco: {e}", "Couldn't write to disk: {e}"));
         }
         let completos = candado(&t.selector).as_mut().map(|s| s.aceptar(p)).unwrap_or_default();
         for i in completos {
             if disco.querido[i] && !meta.archivos[i].relleno && !disco.terminado(i) {
                 if let Err(e) = disco.finalizar(i) {
-                    return t.fallar(format!("No se pudo guardar el archivo: {e}"));
+                    return t.fallar(tr!("No se pudo guardar el archivo: {e}", "Couldn't save the file: {e}"));
                 }
             }
         }
@@ -566,7 +568,7 @@ impl Conexion {
     // ---- Extensiones ------------------------------------------------------
 
     fn extensiones(&mut self, d: &[u8]) -> R<()> {
-        let Ok((v, _)) = decodificar(d) else { return trampa("saludo extendido ilegible") };
+        let Ok((v, _)) = decodificar(d) else { return trampa(tr!("saludo extendido ilegible", "unreadable extended handshake")) };
         if let Some(n) = v.get("v").and_then(Valor::bytes) {
             let n: String = String::from_utf8_lossy(n).chars().filter(|c| !c.is_control()).take(40).collect();
             if !n.is_empty() {
@@ -590,7 +592,7 @@ impl Conexion {
     }
 
     fn metadatos(&mut self, d: &[u8]) -> R<()> {
-        let Ok((v, n)) = decodificar(d) else { return trampa("metadatos ilegibles") };
+        let Ok((v, n)) = decodificar(d) else { return trampa(tr!("metadatos ilegibles", "unreadable metadata")) };
         let campo = |k| v.get(k).and_then(Valor::entero);
         let Some(i) = campo("piece").and_then(|x| usize::try_from(x).ok()) else { return Ok(()) };
         match campo("msg_type") {
@@ -609,15 +611,15 @@ impl Conexion {
             Some(1) if self.t.meta.get().is_none() && i < self.trozos_meta.len() => {
                 let trozo = &d[n..];
                 if trozo.len() != BLOQUE.min(self.largo_meta - i * BLOQUE) {
-                    return trampa("metadatos con tamaño falso");
+                    return trampa(tr!("metadatos con tamaño falso", "metadata with a false size"));
                 }
                 self.trozos_meta[i] = Some(trozo.to_vec());
                 if self.trozos_meta.iter().all(Option::is_some) {
                     let todo: Vec<u8> = self.trozos_meta.drain(..).flatten().flatten().collect();
                     if sha1(&todo) != self.t.magnet.info_hash {
-                        return trampa("metadatos falsos");
+                        return trampa(tr!("metadatos falsos", "fake metadata"));
                     }
-                    self.t.anotar(|| format!("{}: entregó los metadatos", self.ficha.dir));
+                    self.t.anotar(|| tr!("{}: entregó los metadatos", "{}: delivered the metadata", self.ficha.dir));
                     self.t.metadatos_recibidos(&todo);
                 }
             }
@@ -705,7 +707,7 @@ impl Conexion {
     fn inscribir(&mut self, s: &mut Selector) -> R<()> {
         let n = s.estado.len().div_ceil(8);
         if self.bits.len() > n {
-            return trampa("anuncia más piezas de las que hay");
+            return trampa(tr!("anuncia más piezas de las que hay", "announces more pieces than there are"));
         }
         self.bits.resize(n, 0);
         s.contar(&self.bits, true);
@@ -727,10 +729,10 @@ impl Conexion {
                 }
             }
         } else if esperando > Duration::from_secs(20) {
-            return adios("no tiene los metadatos");
+            return adios(tr!("no tiene los metadatos", "doesn't have the metadata"));
         }
         if esperando > Duration::from_secs(90) {
-            return adios("no entrega los metadatos");
+            return adios(tr!("no entrega los metadatos", "doesn't deliver the metadata"));
         }
         Ok(())
     }
@@ -759,7 +761,7 @@ impl Conexion {
             self.mandar_pedido(8, p);
         }
         if completo && (lo_tiene_todo || !t.cfg.sembrar) {
-            return adios("ya no queda nada que intercambiar");
+            return adios(tr!("ya no queda nada que intercambiar", "nothing left to exchange"));
         }
         if interesa != self.interesado {
             self.interesado = interesa;
@@ -779,7 +781,7 @@ impl Conexion {
         if !self.pendientes.is_empty() {
             let quieto = self.ultimo_bloque.elapsed();
             if quieto > Duration::from_secs(60) {
-                return adios("dejó de enviar");
+                return adios(tr!("dejó de enviar", "stopped sending"));
             }
             if quieto > Duration::from_secs(15) && self.objetivo > 1 {
                 self.soltar(); // que lo intente otro
@@ -814,10 +816,10 @@ impl Conexion {
         if interesa || self.le_intereso {
             self.sin_utilidad = None;
         } else if self.sin_utilidad.get_or_insert_with(Instant::now).elapsed() > Duration::from_secs(90) {
-            return adios("ninguno necesita nada del otro");
+            return adios(tr!("ninguno necesita nada del otro", "neither needs anything from the other"));
         }
         if self.ultimo_recibido.elapsed() > Duration::from_secs(150) {
-            return adios("silencio");
+            return adios(tr!("silencio", "silence"));
         }
         if self.ultimo_enviado.elapsed() > Duration::from_secs(90) {
             let _ = self.tx.send(Salida::Bytes(vec![0; 4]));

@@ -1,6 +1,8 @@
 //! Trackers: servidores que dicen qué peers tienen el torrent.
 //! UDP (BEP 15) y HTTP (BEP 3 / BEP 23).
 
+use crate::idioma::Texto;
+use crate::tr;
 use crate::bencode::{decodificar, Valor};
 use crate::magnet::codificar_pct;
 use crate::red::{aleatorio, peers_v4, peers_v6, resolver};
@@ -62,15 +64,15 @@ fn partir(url: &str) -> Option<Url<'_>> {
     (!host.is_empty() && puerto != 0 && limpio(host) && limpio(ruta)).then_some(Url { esquema, host, puerto, ruta })
 }
 
-pub fn anunciar(url: &str, a: &Anuncio, permitir_local: bool, seguir: &dyn Fn() -> bool) -> Result<Respuesta, String> {
-    let u = partir(url).ok_or("dirección mal escrita")?;
+pub fn anunciar(url: &str, a: &Anuncio, permitir_local: bool, seguir: &dyn Fn() -> bool) -> Result<Respuesta, Texto> {
+    let u = partir(url).ok_or_else(|| tr!("dirección mal escrita", "malformed address"))?;
     match u.esquema.to_ascii_lowercase().as_str() {
         "udp" | "http" => {}
-        "https" => return Err("usa HTTPS, que Nitido Torrent no admite".into()),
-        _ => return Err("tipo de tracker no admitido".into()),
+        "https" => return Err(tr!("usa HTTPS, que Nitido Torrent no admite", "uses HTTPS, which Nitido Torrent doesn't support")),
+        _ => return Err(tr!("tipo de tracker no admitido", "unsupported tracker type")),
     }
     let mut total = Respuesta::default();
-    let mut error = String::new();
+    let mut error = Texto::default();
     let mut alguno = false;
     for d in resolver(u.host, u.puerto, permitir_local)? {
         let r = if u.esquema.eq_ignore_ascii_case("udp") { udp(d, a, seguir) } else { http(d, &u, a) };
@@ -86,8 +88,8 @@ pub fn anunciar(url: &str, a: &Anuncio, permitir_local: bool, seguir: &dyn Fn() 
     if alguno { Ok(total) } else { Err(error) }
 }
 
-fn udp(d: SocketAddr, a: &Anuncio, seguir: &dyn Fn() -> bool) -> Result<Respuesta, String> {
-    let e = |e: std::io::Error| format!("sin red: {e}");
+fn udp(d: SocketAddr, a: &Anuncio, seguir: &dyn Fn() -> bool) -> Result<Respuesta, Texto> {
+    let e = |e: std::io::Error| tr!("sin red: {e}", "no network: {e}");
     let s = UdpSocket::bind(if d.is_ipv4() { "0.0.0.0:0" } else { "[::]:0" }).map_err(e)?;
     // `connect` hace que el sistema descarte respuestas de cualquier otro origen.
     s.connect(d).map_err(e)?;
@@ -121,17 +123,17 @@ fn udp(d: SocketAddr, a: &Anuncio, seguir: &dyn Fn() -> bool) -> Result<Respuest
 
 fn preguntar(
     s: &UdpSocket, mut m: Vec<u8>, accion: u32, minimo: usize, despedida: bool, seguir: &dyn Fn() -> bool,
-) -> Result<Vec<u8>, String> {
+) -> Result<Vec<u8>, Texto> {
     let tx = aleatorio::<4>();
     m.splice(12..12, tx);
     let mut b = [0u8; 4096];
     // UDP pierde paquetes: tres intentos, cada uno con más paciencia.
     let intentos: &[u32] = if despedida { &[2] } else { &[8, 16, 30] };
     for espera in intentos {
-        s.send(&m).map_err(|e| format!("no se pudo enviar: {e}"))?;
+        s.send(&m).map_err(|e| tr!("no se pudo enviar: {e}", "couldn't send: {e}"))?;
         for _ in 0..*espera {
             if !despedida && !seguir() {
-                return Err("detenido".into());
+                return Err(tr!("detenido", "stopped"));
             }
             match s.recv(&mut b) {
                 Ok(n) if n >= 8 && b[4..8] == tx => {
@@ -140,24 +142,24 @@ fn preguntar(
                         return Ok(b[..n].to_vec());
                     }
                     if ac == 3 {
-                        return Err(format!("rechazó la petición: {}", legible(&b[8..n])));
+                        return Err(tr!("rechazó la petición: {}", "rejected the request: {}", legible(&b[8..n])));
                     }
                 }
                 Ok(_) => {}
                 Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => {}
-                Err(_) => return Err("no hay nadie en esa dirección".into()),
+                Err(_) => return Err(tr!("no hay nadie en esa dirección", "nobody at that address")),
             }
         }
     }
-    Err("no responde".into())
+    Err(tr!("no responde", "not responding"))
 }
 
 fn legible(b: &[u8]) -> String {
     String::from_utf8_lossy(b).chars().filter(|c| !c.is_control()).take(120).collect()
 }
 
-fn http(d: SocketAddr, u: &Url, a: &Anuncio) -> Result<Respuesta, String> {
-    let e = |e: std::io::Error| format!("fallo de conexión: {e}");
+fn http(d: SocketAddr, u: &Url, a: &Anuncio) -> Result<Respuesta, Texto> {
+    let e = |e: std::io::Error| tr!("fallo de conexión: {e}", "connection failed: {e}");
     let evento = match a.evento {
         Evento::Nada => "",
         Evento::Completado => "&event=completed",
@@ -185,15 +187,15 @@ fn http(d: SocketAddr, u: &Url, a: &Anuncio) -> Result<Respuesta, String> {
         .map_err(e)?;
     let mut r = Vec::new();
     s.take(2 << 20).read_to_end(&mut r).map_err(e)?;
-    let corte = r.windows(4).position(|w| w == b"\r\n\r\n").ok_or("respuesta HTTP inválida")?;
+    let corte = r.windows(4).position(|w| w == b"\r\n\r\n").ok_or_else(|| tr!("respuesta HTTP inválida", "invalid HTTP response"))?;
     let cabeza = String::from_utf8_lossy(&r[..corte]).to_ascii_lowercase();
     let codigo = cabeza.split(' ').nth(1).unwrap_or("?");
     if codigo != "200" {
-        return Err(format!("contestó con el código {}", legible(codigo.as_bytes())));
+        return Err(tr!("contestó con el código {}", "answered with code {}", legible(codigo.as_bytes())));
     }
     let mut cuerpo = r[corte + 4..].to_vec();
     if cabeza.contains("transfer-encoding: chunked") {
-        cuerpo = juntar_trozos(&cuerpo).ok_or("respuesta HTTP inválida")?;
+        cuerpo = juntar_trozos(&cuerpo).ok_or_else(|| tr!("respuesta HTTP inválida", "invalid HTTP response"))?;
     }
     leer_respuesta(&cuerpo)
 }
@@ -212,10 +214,10 @@ fn juntar_trozos(mut b: &[u8]) -> Option<Vec<u8>> {
     }
 }
 
-fn leer_respuesta(b: &[u8]) -> Result<Respuesta, String> {
-    let (v, _) = decodificar(b).map_err(|_| "respuesta incomprensible")?;
+fn leer_respuesta(b: &[u8]) -> Result<Respuesta, Texto> {
+    let (v, _) = decodificar(b).map_err(|_| tr!("respuesta incomprensible", "unintelligible response"))?;
     if let Some(m) = v.get("failure reason").and_then(Valor::bytes) {
-        return Err(format!("rechazó la petición: {}", legible(m)));
+        return Err(tr!("rechazó la petición: {}", "rejected the request: {}", legible(m)));
     }
     let mut peers = match v.get("peers") {
         Some(Valor::Bytes(b)) => peers_v4(b),

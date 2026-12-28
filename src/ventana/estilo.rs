@@ -5,6 +5,7 @@ use eframe::egui::{
     self, epaint::Vertex, pos2, vec2, Align2, Color32, CursorIcon, FontData, FontDefinitions, FontFamily, FontId, Mesh,
     Painter, Pos2, Rect, Response, RichText, Sense, Shape, Stroke, Ui, WidgetInfo, Role,
 };
+use nitido_torrent::tr;
 use std::sync::Arc;
 
 pub const NOCHE: Color32 = Color32::from_rgb(0x0b, 0x13, 0x2a);
@@ -123,11 +124,12 @@ pub fn linea(p: &Painter, r: Rect) {
 }
 
 /// Botón principal: dos caras, como la flecha, con la esquina cortada.
-pub fn boton(ui: &mut Ui, s: &str, activo: bool) -> Response {
-    let letra = ui.painter().layout_no_wrap(s.to_string(), FontId::new(15.0, negrita()), NOCHE);
+pub fn boton(ui: &mut Ui, s: impl Into<String>, activo: bool) -> Response {
+    let s: String = s.into();
+    let letra = ui.painter().layout_no_wrap(s.clone(), FontId::new(15.0, negrita()), NOCHE);
     let tam = letra.size() + vec2(44.0, 24.0);
     let (r, resp) = ui.allocate_exact_size(tam, if activo { Sense::click() } else { Sense::hover() });
-    resp.widget_info(|| WidgetInfo::labeled(Role::Button, activo, s));
+    resp.widget_info(|| WidgetInfo::labeled(Role::Button, activo, s.as_str()));
     let brillo = if resp.is_pointer_button_down_on() { -0.15 } else if resp.hovered() { 0.22 } else { 0.0 };
     let tono = |c: Color32| mezclar(c, if brillo < 0.0 { NOCHE } else { TEXTO }, f32::abs(brillo));
     let (a, b) = if activo { (tono(CIAN), tono(CELESTE)) } else { (PANEL, LINEA) };
@@ -148,6 +150,52 @@ pub fn boton(ui: &mut Ui, s: &str, activo: bool) -> Response {
     let color = if activo { NOCHE } else { TENUE };
     ui.painter().galley_with_override_text_color(r.center() - letra.size() / 2.0, letra, color);
     if activo { resp.on_hover_cursor(CursorIcon::PointingHand) } else { resp }
+}
+
+/// Interruptor de los ajustes. Devuelve si se pulsó.
+pub fn interruptor(ui: &mut Ui, encendido: bool, activo: bool, leer: &str) -> bool {
+    let (r, resp) = ui.allocate_exact_size(vec2(54.0, 28.0), if activo { Sense::click() } else { Sense::hover() });
+    resp.widget_info(|| WidgetInfo::selected(Role::Switch, activo, encendido, leer));
+    let p = ui.painter();
+    let t = ui.ctx().animate_bool(resp.id, encendido);
+    let mut m = Mesh::default();
+    let (a, b) = (mezclar(LINEA, CIAN, t), mezclar(LINEA, CELESTE, t));
+    cara(&mut m, [r.left_top(), r.right_top(), r.left_bottom()], a);
+    cara(&mut m, [r.right_top(), r.right_bottom(), r.left_bottom()], b);
+    p.add(Shape::mesh(m));
+    let x = r.min.x + 14.0 + t * (r.width() - 28.0);
+    p.rect_filled(Rect::from_center_size(pos2(x, r.center().y), vec2(20.0, 20.0)), 0.0, mezclar(CLARO, NOCHE, t));
+    if resp.has_focus() {
+        p.rect_stroke(r.expand(3.0), 0.0, Stroke::new(1.5, TEXTO), egui::StrokeKind::Outside);
+    }
+    let pulsado = resp.clicked();
+    if activo {
+        resp.on_hover_cursor(CursorIcon::PointingHand);
+    }
+    pulsado
+}
+
+/// Opciones que se excluyen entre sí, una junto a otra. Devuelve la pulsada.
+pub fn alternativas(ui: &mut Ui, opciones: &[&str], elegida: usize) -> Option<usize> {
+    let mut r = None;
+    ui.spacing_mut().item_spacing.x = 0.0;
+    for (i, s) in opciones.iter().enumerate() {
+        let suya = i == elegida;
+        let color = if suya { NOCHE } else { CLARO };
+        let letra = ui.painter().layout_no_wrap(s.to_string(), FontId::new(14.0, negrita()), color);
+        let (q, resp) = ui.allocate_exact_size(letra.size() + vec2(32.0, 18.0), Sense::click());
+        resp.widget_info(|| WidgetInfo::selected(Role::RadioButton, true, suya, *s));
+        let fondo = if suya { CIAN } else if resp.hovered() { LINEA } else { NOCHE };
+        ui.painter().rect_filled(q, 0.0, fondo);
+        if resp.has_focus() {
+            ui.painter().rect_stroke(q.shrink(3.0), 0.0, Stroke::new(1.5, color), egui::StrokeKind::Inside);
+        }
+        ui.painter().galley(q.center() - letra.size() / 2.0, letra, color);
+        if resp.on_hover_cursor(CursorIcon::PointingHand).clicked() && !suya {
+            r = Some(i);
+        }
+    }
+    r
 }
 
 /// Fila con casilla: se puede pulsar en cualquier punto.
@@ -183,17 +231,23 @@ pub fn fila_casilla(ui: &mut Ui, marcada: &mut bool, nombre: &str, nota: &str, d
         let q = p.text(pos2(fin, r.center().y), Align2::RIGHT_CENTER, nota, FontId::proportional(13.0), color);
         fin = q.min.x - 16.0;
     }
-    recortado(p, pos2(r.min.x + 42.0, r.center().y), fin, nombre, 15.0, color);
-    resp.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(nombre);
+    let cortado = recortado(p, pos2(r.min.x + 42.0, r.center().y), fin, nombre, 15.0, color);
+    let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
+    if cortado {
+        resp.on_hover_text(nombre);
+    }
     cambio
 }
 
 /// Una línea de texto que termina en «…» si no cabe antes de `hasta`.
-pub fn recortado(p: &Painter, izq: Pos2, hasta: f32, s: &str, tam: f32, color: Color32) {
+/// Devuelve si hubo que cortarla.
+pub fn recortado(p: &Painter, izq: Pos2, hasta: f32, s: &str, tam: f32, color: Color32) -> bool {
     let mut t = egui::text::LayoutJob::simple_singleline(s.into(), FontId::proportional(tam), color);
     t.wrap = egui::text::TextWrapping::truncate_at_width((hasta - izq.x).max(20.0));
     let g = p.layout_job(t);
+    let cortado = g.elided;
     p.galley(izq - vec2(0.0, g.size().y / 2.0), g, color);
+    cortado
 }
 
 const BASE: f32 = 26.0;
@@ -210,7 +264,7 @@ pub fn caras_del_mapa(ancho: f32) -> usize {
 pub fn mapa(ui: &mut Ui, celdas: &str, porcentaje: u64) {
     let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), ALTO * FILAS as f32), Sense::hover());
     resp.widget_info(|| {
-        let mut i = WidgetInfo::labeled(Role::ProgressIndicator, true, "Avance");
+        let mut i = WidgetInfo::labeled(Role::ProgressIndicator, true, tr!("Avance", "Progress"));
         i.value = Some(porcentaje as f64);
         i
     });
@@ -238,7 +292,6 @@ pub fn mapa(ui: &mut Ui, celdas: &str, porcentaje: u64) {
         let t = (col as f32 / (total / FILAS) as f32 + (fila as f32 - 1.0) * 0.05 + (azar - 0.5) * 0.12).clamp(0.0, 1.0);
         let llena = mezclar(degradado(t), if azar < 0.5 { NOCHE } else { TEXTO }, (azar - 0.5).abs() * 0.44);
         let c = match b[k * b.len() / total] {
-            b'-' => mezclar(NOCHE, PANEL, 0.6),
             b'a' => mezclar(CLARO, TEXTO, azar),
             d => mezclar(vacia, llena, (d - b'0') as f32 / 9.0),
         };

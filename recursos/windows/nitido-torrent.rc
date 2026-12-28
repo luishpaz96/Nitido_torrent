@@ -8,8 +8,8 @@
 1 24 "nitido-torrent.manifest"
 
 1 VERSIONINFO
-FILEVERSION 0,3,1,0
-PRODUCTVERSION 0,3,1,0
+FILEVERSION 0,4,0,0
+PRODUCTVERSION 0,4,0,0
 FILEFLAGSMASK 0x3f
 FILEFLAGS 0x0
 FILEOS 0x40004
@@ -22,12 +22,12 @@ BEGIN
     BEGIN
       VALUE "CompanyName", "Nitido Torrent (open source)"
       VALUE "FileDescription", "Nitido Torrent"
-      VALUE "FileVersion", "0.3.1"
+      VALUE "FileVersion", "0.4.0"
       VALUE "InternalName", "nitido-torrent"
       VALUE "LegalCopyright", "MIT License"
       VALUE "OriginalFilename", "nitido-torrent.exe"
       VALUE "ProductName", "Nitido Torrent"
-      VALUE "ProductVersion", "0.3.1"
+      VALUE "ProductVersion", "0.4.0"
       VALUE "Comments", "https://github.com/luishpaz96/Nitido_torrent"
     END
   END

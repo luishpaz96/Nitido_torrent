@@ -1,5 +1,7 @@
 //! Metadatos del torrent: qué archivos contiene y la huella de cada pieza.
 
+use crate::idioma::Texto;
+use crate::tr;
 use crate::bencode::{decodificar, decodificar_torrent, Valor};
 use crate::magnet::Magnet;
 use sha1::{Digest, Sha1};
@@ -98,27 +100,27 @@ fn texto(v: &Valor, clave: &str) -> Option<String> {
 }
 
 impl Meta {
-    pub fn de_info(crudo: &[u8]) -> Result<Meta, String> {
+    pub fn de_info(crudo: &[u8]) -> Result<Meta, Texto> {
         let (info, _) = decodificar(crudo)?;
         let nombre = sanear(&texto(&info, "name").unwrap_or_default());
         let largo_pieza = info.get("piece length").and_then(Valor::entero).unwrap_or(0);
         if !(1..=MAX_PIEZA).contains(&largo_pieza) {
-            return Err("tamaño de pieza inválido".into());
+            return Err(tr!("tamaño de pieza inválido", "invalid piece size"));
         }
         let huellas_b = info
             .get("pieces")
             .and_then(Valor::bytes)
-            .ok_or("no trae huellas de piezas (quizá sea sólo BitTorrent v2)")?;
+            .ok_or_else(|| tr!("no trae huellas de piezas (quizá sea sólo BitTorrent v2)", "it has no piece hashes (it may be BitTorrent v2 only)"))?;
         if huellas_b.is_empty() || huellas_b.len() % 20 != 0 {
-            return Err("huellas de piezas inválidas".into());
+            return Err(tr!("huellas de piezas inválidas", "invalid piece hashes"));
         }
         let huellas: Vec<[u8; 20]> = huellas_b.chunks_exact(20).map(|c| c.try_into().unwrap()).collect();
 
         let mut archivos = Vec::new();
         let mut total = 0u64;
         let mut vistos = HashSet::new();
-        let mut agregar = |mut ruta: Vec<String>, largo: i64, relleno: bool| -> Result<(), String> {
-            let largo = u64::try_from(largo).map_err(|_| "archivo con tamaño negativo")?;
+        let mut agregar = |mut ruta: Vec<String>, largo: i64, relleno: bool| -> Result<(), Texto> {
+            let largo = u64::try_from(largo).map_err(|_| tr!("archivo con tamaño negativo", "file with a negative size"))?;
             if !relleno {
                 // Windows y macOS no distinguen mayúsculas: evita que uno pise a otro.
                 let mut n = 1;
@@ -129,7 +131,7 @@ impl Meta {
                 }
             }
             archivos.push(Archivo { ruta, largo, inicio: total, relleno });
-            total = total.checked_add(largo).ok_or("tamaño total imposible")?;
+            total = total.checked_add(largo).ok_or_else(|| tr!("tamaño total imposible", "impossible total size"))?;
             Ok(())
         };
         match info.get("files").and_then(Valor::lista) {
@@ -139,26 +141,26 @@ impl Meta {
                         .get("path.utf-8")
                         .or_else(|| f.get("path"))
                         .and_then(Valor::lista)
-                        .ok_or("archivo sin ruta")?;
+                        .ok_or_else(|| tr!("archivo sin ruta", "file without a path"))?;
                     if partes.is_empty() || partes.len() > 32 {
-                        return Err("ruta de archivo inválida".into());
+                        return Err(tr!("ruta de archivo inválida", "invalid file path"));
                     }
                     let mut ruta = vec![nombre.clone()];
                     for p in partes {
-                        ruta.push(sanear(&String::from_utf8_lossy(p.bytes().ok_or("ruta inválida")?)));
+                        ruta.push(sanear(&String::from_utf8_lossy(p.bytes().ok_or_else(|| tr!("ruta inválida", "invalid path"))?)));
                     }
-                    let largo = f.get("length").and_then(Valor::entero).ok_or("archivo sin tamaño")?;
+                    let largo = f.get("length").and_then(Valor::entero).ok_or_else(|| tr!("archivo sin tamaño", "file without a size"))?;
                     let attr = f.get("attr").and_then(Valor::bytes).unwrap_or(b"");
                     agregar(ruta, largo, attr.contains(&b'p'))?;
                 }
             }
             None => {
-                let largo = info.get("length").and_then(Valor::entero).ok_or("torrent sin archivos")?;
+                let largo = info.get("length").and_then(Valor::entero).ok_or_else(|| tr!("torrent sin archivos", "torrent without files"))?;
                 agregar(vec![nombre.clone()], largo, false)?;
             }
         }
         if total.div_ceil(largo_pieza as u64) != huellas.len() as u64 {
-            return Err("el tamaño no cuadra con el número de piezas".into());
+            return Err(tr!("el tamaño no cuadra con el número de piezas", "the size doesn't match the number of pieces"));
         }
         Ok(Meta {
             nombre,
@@ -172,7 +174,7 @@ impl Meta {
     }
 
     /// Lee un archivo .torrent completo.
-    pub fn de_torrent(d: &[u8]) -> Result<(Magnet, Meta), String> {
+    pub fn de_torrent(d: &[u8]) -> Result<(Magnet, Meta), Texto> {
         let (v, info) = decodificar_torrent(d)?;
         let meta = Meta::de_info(info)?;
         let mut trackers = Vec::new();

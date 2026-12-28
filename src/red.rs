@@ -1,5 +1,7 @@
 //! Utilidades pequeñas de red, azar y texto.
 
+use crate::idioma::Texto;
+use crate::tr;
 use std::cell::Cell;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, ToSocketAddrs};
 use std::sync::{Mutex, MutexGuard};
@@ -63,10 +65,10 @@ pub fn admisible(d: &SocketAddr, permitir_local: bool) -> bool {
 }
 
 /// Resuelve un nombre y devuelve como mucho una dirección IPv4 y una IPv6.
-pub fn resolver(host: &str, puerto: u16, permitir_local: bool) -> Result<Vec<SocketAddr>, String> {
+pub fn resolver(host: &str, puerto: u16, permitir_local: bool) -> Result<Vec<SocketAddr>, Texto> {
     let todas: Vec<SocketAddr> = (host, puerto)
         .to_socket_addrs()
-        .map_err(|_| "no se encontró el servidor".to_string())?
+        .map_err(|_| tr!("no se encontró el servidor", "server not found"))?
         .collect();
     let buenas: Vec<SocketAddr> =
         todas.iter().copied().filter(|d| admisible(d, permitir_local)).collect();
@@ -74,7 +76,7 @@ pub fn resolver(host: &str, puerto: u16, permitir_local: bool) -> Result<Vec<Soc
     r.extend(buenas.iter().find(|d| d.is_ipv4()));
     r.extend(buenas.iter().find(|d| d.is_ipv6()));
     if r.is_empty() {
-        return Err("apunta a una dirección de red local; se ignora".into());
+        return Err(tr!("apunta a una dirección de red local; se ignora", "points to a local network address; ignored"));
     }
     Ok(r)
 }

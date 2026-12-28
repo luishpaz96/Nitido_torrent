@@ -1,5 +1,7 @@
 //! Enlaces magnet (BEP 9).
 
+use crate::idioma::Texto;
+use crate::tr;
 use crate::red::{de_hex, hex};
 
 #[derive(Debug, Clone, PartialEq)]
@@ -56,11 +58,11 @@ fn base32(s: &str) -> Option<Vec<u8>> {
 }
 
 impl Magnet {
-    pub fn leer(texto: &str) -> Result<Magnet, String> {
+    pub fn leer(texto: &str) -> Result<Magnet, Texto> {
         let texto = texto.trim().trim_matches(['"', '\'', '<', '>']);
         let cabeza = texto.get(..8).unwrap_or("");
         if !cabeza.eq_ignore_ascii_case("magnet:?") {
-            return Err("esto no es un enlace magnet (debe empezar por «magnet:?»)".into());
+            return Err(tr!("esto no es un enlace magnet (debe empezar por «magnet:?»)", "this isn't a magnet link (it must start with “magnet:?”)"));
         }
         let (mut hash, mut v2) = (None, false);
         let (mut nombre, mut trackers) = (None, Vec::<String>::new());
@@ -78,8 +80,8 @@ impl Magnet {
                             32 => base32(h),
                             _ => None,
                         };
-                        let b = b.ok_or("el identificador del magnet está incompleto o mal copiado")?;
-                        hash = Some(b.try_into().map_err(|_| "identificador inválido")?);
+                        let b = b.ok_or_else(|| tr!("el identificador del magnet está incompleto o mal copiado", "the magnet's identifier is incomplete or was copied wrong"))?;
+                        hash = Some(b.try_into().map_err(|_| tr!("identificador inválido", "invalid identifier"))?);
                     } else if valor.starts_with("urn:btmh:") {
                         v2 = true;
                     }
@@ -91,8 +93,8 @@ impl Magnet {
         }
         match hash {
             Some(info_hash) => Ok(Magnet { info_hash, nombre, trackers }),
-            None if v2 => Err("este magnet es sólo para BitTorrent v2, que Nitido Torrent no admite".into()),
-            None => Err("al magnet le falta el identificador (xt=urn:btih:...)".into()),
+            None if v2 => Err(tr!("este magnet es sólo para BitTorrent v2, que Nitido Torrent no admite", "this magnet is for BitTorrent v2 only, which Nitido Torrent doesn't support")),
+            None => Err(tr!("al magnet le falta el identificador (xt=urn:btih:...)", "the magnet is missing its identifier (xt=urn:btih:...)")),
         }
     }
 

@@ -10,21 +10,22 @@ mod logo;
 
 use eframe::egui::{self, pos2, vec2, Align, Color32, Frame, Layout, Margin, Rect, ScrollArea, TextEdit, Ui, ViewportCommand};
 use estilo::{fuerte, texto, CIAN, CLARO, LINEA, NOCHE, PANEL, RIESGO, TENUE, TEXTO, VERDE};
-use foto::{cuantos, Foto};
+use foto::Foto;
 use nitido_torrent::guardado::Vigia;
+use nitido_torrent::idioma::{self, Idioma, Texto};
 use nitido_torrent::instancia::{avisar_a_la_abierta, Instancia};
 use nitido_torrent::magnet::Magnet;
 use nitido_torrent::meta::Meta;
 use nitido_torrent::opciones::Opciones;
 use nitido_torrent::red::{candado, tamano};
 use nitido_torrent::torrent::{Fase, Sesion};
-use nitido_torrent::{asociar, es_magnet};
+use nitido_torrent::{ajustes, asociar, es_magnet, tr};
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::Ordering::SeqCst;
-use std::sync::mpsc::{channel, Receiver};
+use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -38,8 +39,10 @@ enum Entrada {
     #[cfg(not(any(windows, target_os = "macos")))]
     Archivo(PathBuf),
     #[cfg(not(any(windows, target_os = "macos")))]
-    Aviso(String, bool),
+    Aviso(Texto, bool),
     Asociado(bool),
+    /// Terminó de activar o quitar la apertura con un clic.
+    Asociacion(Result<Texto, Texto>, bool),
 }
 
 struct App {
@@ -47,16 +50,19 @@ struct App {
     vigia: Option<Vigia>,
     instancia: Option<Instancia>,
     entradas: Receiver<Entrada>,
-    #[cfg(not(any(windows, target_os = "macos")))]
-    tx: std::sync::mpsc::Sender<Entrada>,
+    tx: Sender<Entrada>,
     opciones: Vec<String>,
     enlace: String,
-    aviso: Option<(String, bool, Instant)>,
+    aviso: Option<(Texto, bool, Instant)>,
     fotos: Vec<Foto>,
     ultima: Option<Instant>,
     detalle: Option<[u8; 20]>,
     marcas: HashMap<[u8; 20], Vec<bool>>,
     asociado: bool,
+    /// Se está cambiando la asociación; en Windows tarda un momento.
+    asociando: bool,
+    aviso_ajustes: Option<(Texto, bool)>,
+    ajustes: bool,
     celdas: usize,
 }
 
@@ -79,7 +85,6 @@ impl App {
             instancia: instancia.ok(),
             ses,
             entradas,
-            #[cfg(not(any(windows, target_os = "macos")))]
             tx,
             opciones,
             enlace: String::new(),
@@ -89,21 +94,22 @@ impl App {
             detalle: None,
             marcas: HashMap::new(),
             asociado: false,
+            asociando: false,
+            aviso_ajustes: None,
+            ajustes: false,
             celdas: 200,
         }
     }
 
-    fn avisar(&mut self, s: impl Into<String>, bien: bool) {
-        self.aviso = Some((s.into(), bien, Instant::now()));
+    fn avisar(&mut self, s: Texto, bien: bool) {
+        self.aviso = Some((s, bien, Instant::now()));
     }
 
-    fn agregar(&mut self, r: Result<(Magnet, Option<Meta>), String>) -> bool {
+    fn agregar(&mut self, r: Result<(Magnet, Option<Meta>), Texto>) -> bool {
         match r.and_then(|(m, meta)| self.ses.agregar(m, meta)) {
             Ok(_) => self.aviso = None,
             Err(e) => {
-                let mut c = e.chars();
-                let e: String = c.next().into_iter().flat_map(char::to_uppercase).chain(c).collect();
-                self.avisar(format!("{}.", e.trim_end_matches('.')), false);
+                self.avisar(frase(e), false);
                 return false;
             }
         }
@@ -129,7 +135,7 @@ impl App {
             let (tx, ctx) = (self.tx.clone(), ctx.clone());
             std::thread::spawn(move || {
                 let intentos: [(&str, &[&str]); 2] = [
-                    ("zenity", &["--file-selection", "--file-filter=*.torrent", "--title=Elige un archivo .torrent"]),
+                    ("zenity", &["--file-selection", "--file-filter=*.torrent", "--title=.torrent"]),
                     ("kdialog", &["--getopenfilename", ".", "*.torrent"]),
                 ];
                 let r = intentos.iter().find_map(|(p, a)| std::process::Command::new(p).args(*a).output().ok());
@@ -138,7 +144,7 @@ impl App {
                         Entrada::Archivo(String::from_utf8_lossy(&s.stdout).trim_end_matches('\n').into())
                     }
                     Some(_) => return,
-                    None => Entrada::Aviso("Arrastra el archivo .torrent hasta esta ventana.".into(), true),
+                    None => Entrada::Aviso(tr!("Arrastra el archivo .torrent hasta esta ventana.", "Drag the .torrent file onto this window."), true),
                 });
                 ctx.request_repaint();
             });
@@ -151,20 +157,13 @@ impl App {
         ui.horizontal(|ui| {
             estilo::encabezado(ui);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ui.link(texto("Abrir la carpeta", 14.0, CLARO)).clicked() {
+                if ui.link(texto(tr!("Abrir la carpeta", "Open folder"), 14.0, CLARO)).clicked() {
                     let _ = std::fs::create_dir_all(&self.ses.cfg.carpeta);
                     asociar::abrir_carpeta(&self.ses.cfg.carpeta);
                 }
-                if asociar::POSIBLE {
-                    let s = if self.asociado { "Dejar de abrir magnets con un clic" } else { "Abrir magnets con un clic" };
-                    if ui.link(texto(s, 14.0, CLARO)).clicked() {
-                        let r = if self.asociado { asociar::quitar() } else { asociar::poner(&self.opciones) };
-                        self.asociado = asociar::activo();
-                        match r {
-                            Ok(m) => self.avisar(m, true),
-                            Err(e) => self.avisar(e, false),
-                        }
-                    }
+                if ui.link(texto(tr!("Ajustes", "Settings"), 14.0, CLARO)).clicked() {
+                    self.ajustes = true;
+                    self.aviso_ajustes = None;
                 }
             });
         });
@@ -175,15 +174,15 @@ impl App {
         let marco = Frame::new().fill(PANEL).inner_margin(Margin { left: 20, right: 12, top: 12, bottom: 14 }).show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    agregar |= estilo::boton(ui, "Agregar", true).clicked();
-                    if ui.link(texto("Pegar", 14.0, CLARO)).clicked() {
+                    agregar |= estilo::boton(ui, tr!("Agregar", "Add"), true).clicked();
+                    if ui.link(texto(tr!("Pegar", "Paste"), 14.0, CLARO)).clicked() {
                         self.enlace.clear();
                         ui.memory_mut(|m| m.request_focus(egui::Id::unique("enlace")));
                         ui.ctx().send_viewport_cmd(ViewportCommand::RequestPaste);
                     }
                     let campo = TextEdit::singleline(&mut self.enlace)
                         .id(egui::Id::unique("enlace"))
-                        .hint_text(texto("Pega aquí un enlace magnet", 17.0, TENUE))
+                        .hint_text(texto(tr!("Pega aquí un enlace magnet", "Paste a magnet link here"), 17.0, TENUE))
                         .font(egui::FontId::proportional(17.0))
                         .frame(Frame::NONE)
                         .desired_width(f32::INFINITY);
@@ -197,25 +196,25 @@ impl App {
         if agregar {
             let s = self.enlace.trim().to_string();
             if s.is_empty() {
-                self.avisar("Pega un enlace que empiece por «magnet:?».", false);
+                self.avisar(tr!("Pega un enlace que empiece por «magnet:?».", "Paste a link that starts with \u{201c}magnet:?\u{201d}."), false);
             } else if self.agregar(Magnet::leer(&s).map(|m| (m, None))) {
                 self.enlace.clear();
             }
         }
         ui.horizontal(|ui| {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ui.link(texto("Elegir un archivo .torrent", 13.5, CLARO)).clicked() {
+                if ui.link(texto(tr!("Elegir un archivo .torrent", "Choose a .torrent file"), 13.5, CLARO)).clicked() {
                     self.elegir_archivo(ui.ctx());
                 }
                 ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                    let s = format!("Se guarda en {}", self.ses.cfg.carpeta.display());
+                    let s = tr!("Se guarda en {}", "Saving to {}", self.ses.cfg.carpeta.display());
                     ui.add(egui::Label::new(texto(s, 13.5, TENUE)).truncate());
                 });
             });
         });
         if let Some((s, bien, _)) = &self.aviso {
             ui.add_space(4.0);
-            ui.add(egui::Label::new(fuerte(s, 14.5, if *bien { VERDE } else { RIESGO })).wrap());
+            ui.add(egui::Label::new(fuerte(s.clone(), 14.5, if *bien { VERDE } else { RIESGO })).wrap());
         }
     }
 
@@ -228,11 +227,17 @@ impl App {
             ui.vertical(|ui| {
                 ui.set_max_width(ui.available_width().min(520.0));
                 ui.add_space(16.0);
-                ui.label(fuerte("Nada en la lista todavía", 23.0, TEXTO));
+                ui.label(fuerte(tr!("Nada en la lista todavía", "Nothing in the list yet"), 23.0, TEXTO));
                 ui.add_space(6.0);
                 for s in [
-                    "Al agregar un magnet verás primero qué archivos trae. No se baja ninguno hasta que elijas cuáles quieres.",
-                    "Quienes comparten el mismo torrent pueden ver tu dirección IP, como con cualquier programa de este tipo. Nitido Torrent no la oculta.",
+                    tr!(
+                        "Al agregar un magnet verás primero qué archivos trae. No se baja ninguno hasta que elijas cuáles quieres.",
+                        "When you add a magnet you'll see which files it has first. Nothing downloads until you choose what you want."
+                    ),
+                    tr!(
+                        "Quienes comparten el mismo torrent pueden ver tu dirección IP, como con cualquier programa de este tipo. Nitido Torrent no la oculta.",
+                        "People sharing the same torrent can see your IP address, as with any program of this kind. Nitido Torrent doesn't hide it."
+                    ),
                 ] {
                     ui.add(estilo::parrafo(s, 15.0, CLARO));
                     ui.add_space(6.0);
@@ -255,16 +260,16 @@ impl App {
         let abierto = self.detalle == Some(f.id);
         ui.horizontal(|ui| {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ui.link(texto("Quitar de la lista", 14.0, CLARO)).on_hover_text("Los archivos que ya bajaste se quedan en tu carpeta").clicked() {
+                if ui.link(texto(tr!("Quitar de la lista", "Remove from list"), 14.0, CLARO)).on_hover_text(tr!("Los archivos que ya bajaste se quedan en tu carpeta", "Files you already downloaded stay in your folder").to_string()).clicked() {
                     self.ses.quitar(&f.id);
                     self.marcas.remove(&f.id);
                     self.ultima = None;
                 }
-                if ui.link(texto(if abierto { "Ocultar detalles" } else { "Ver detalles" }, 14.0, CLARO)).clicked() {
+                if ui.link(texto(if abierto { tr!("Ocultar detalles", "Hide details") } else { tr!("Ver detalles", "Show details") }, 14.0, CLARO)).clicked() {
                     self.detalle = if abierto { None } else { Some(f.id) };
                     self.ultima = None;
                 }
-                if f.se_puede_pausar() && ui.link(texto(if f.pausado { "Seguir" } else { "Pausar" }, 14.0, CLARO)).clicked() {
+                if f.se_puede_pausar() && ui.link(texto(if f.pausado { tr!("Seguir", "Resume") } else { tr!("Pausar", "Pause") }, 14.0, CLARO)).clicked() {
                     f.t.pausado.store(!f.pausado, SeqCst);
                     self.ultima = None;
                 }
@@ -282,18 +287,21 @@ impl App {
     }
 
     fn seleccion(&mut self, ui: &mut Ui, f: &Foto) {
-        let marcas = self.marcas.entry(f.id).or_insert_with(|| f.archivos.iter().map(|a| !a.riesgo).collect());
-        if marcas.len() != f.archivos.len() {
-            return;
-        }
+        let marcas = marcas_de(&mut self.marcas, f);
         let mut bajar = false;
         Frame::new().fill(PANEL).inner_margin(Margin::symmetric(12, 14)).show(ui, |ui| {
             let riesgo = f.archivos.iter().filter(|a| a.riesgo).count();
             if riesgo > 0 {
                 let s = if riesgo == 1 {
-                    "1 archivo puede ejecutar programas en tu equipo. Bájalo sólo si sabes qué es.".to_string()
+                    tr!(
+                        "1 archivo puede ejecutar programas en tu equipo. Bájalo sólo si sabes qué es.",
+                        "1 file can run programs on your computer. Download it only if you know what it is."
+                    )
                 } else {
-                    format!("{riesgo} archivos pueden ejecutar programas en tu equipo. Bájalos sólo si sabes qué son.")
+                    tr!(
+                        "{riesgo} archivos pueden ejecutar programas en tu equipo. Bájalos sólo si sabes qué son.",
+                        "{riesgo} files can run programs on your computer. Download them only if you know what they are."
+                    )
                 };
                 Frame::new().inner_margin(Margin { left: 8, bottom: 6, ..Margin::ZERO }).show(ui, |ui| {
                     ui.add(egui::Label::new(fuerte(s, 14.0, RIESGO)).wrap());
@@ -303,51 +311,189 @@ impl App {
             ScrollArea::vertical().id_salt(("elegir", f.id)).max_height(306.0).show_rows(ui, 34.0, f.archivos.len(), |ui, filas| {
                 for i in filas {
                     let a = &f.archivos[i];
-                    let (nota, color) = if a.riesgo { ("puede ejecutar programas", RIESGO) } else { ("", TEXTO) };
-                    estilo::fila_casilla(ui, &mut marcas[i], &a.nombre, nota, &tamano(a.total), color);
+                    let (nota, color) = if a.riesgo {
+                        (tr!("puede ejecutar programas", "can run programs"), RIESGO)
+                    } else {
+                        (Texto::default(), TEXTO)
+                    };
+                    estilo::fila_casilla(ui, &mut marcas[i], &a.nombre, &nota.to_string(), &tamano(a.total), color);
                 }
             });
             ui.add_space(14.0);
             ui.horizontal(|ui| {
                 ui.add_space(8.0);
                 let n = marcas.iter().filter(|m| **m).count();
-                let bytes: u64 = f.archivos.iter().zip(marcas.iter()).filter(|(_, m)| **m).map(|(a, _)| a.total).sum();
                 let s = if n == 0 {
-                    "Elige al menos un archivo".into()
+                    tr!("Elige al menos un archivo", "Choose at least one file")
                 } else {
-                    format!("Bajar {} ({})", cuantos(n, "archivo", "archivos"), tamano(bytes))
+                    let (c, t) = (Texto::cuantos(n, ["archivo", "archivos"], ["file", "files"]), tamano(marcado(f, marcas)));
+                    tr!("Bajar {c} ({t})", "Download {c} ({t})")
                 };
-                bajar = estilo::boton(ui, &s, n > 0).clicked();
+                bajar = estilo::boton(ui, s, n > 0).clicked();
                 if marcas.len() > 1 {
                     let todos = n == marcas.len();
-                    if ui.link(texto(if todos { "Desmarcar todo" } else { "Marcar todo" }, 14.0, CLARO)).clicked() {
+                    if ui.link(texto(if todos { tr!("Desmarcar todo", "Untick all") } else { tr!("Marcar todo", "Tick all") }, 14.0, CLARO)).clicked() {
                         marcas.fill(!todos);
                     }
                 }
             });
         });
         if bajar {
-            let mut q = vec![false; f.t.meta.get().map_or(0, |m| m.archivos.len())];
-            for (a, m) in f.archivos.iter().zip(marcas.iter()) {
-                q[a.indice] = *m;
+            self.bajar(f);
+        }
+    }
+
+    /// Empieza con los archivos marcados; si no hay ninguno, no hace nada.
+    fn bajar(&mut self, f: &Foto) {
+        let marcas = marcas_de(&mut self.marcas, f);
+        if !marcas.iter().any(|m| *m) {
+            return;
+        }
+        let mut q = vec![false; f.t.meta.get().map_or(0, |m| m.archivos.len())];
+        for (a, m) in f.archivos.iter().zip(marcas.iter()) {
+            q[a.indice] = *m;
+        }
+        match f.t.elegir(q) {
+            Ok(()) => {
+                self.marcas.remove(&f.id);
             }
-            match f.t.elegir(q) {
-                Ok(()) => {
-                    self.marcas.remove(&f.id);
+            Err(e) => self.avisar(frase(e), false),
+        }
+        self.ultima = None;
+    }
+
+    /// Barra fija de abajo: aparece cuando hay varios torrents por confirmar.
+    fn barra_bajar_todo(&mut self, ui: &mut Ui, r: Rect, margen: f32, fotos: &[Foto]) {
+        ui.painter().rect_filled(r, 0.0, PANEL);
+        estilo::linea(ui.painter(), Rect::from_min_size(r.min, vec2(r.width(), 3.0)));
+        let por_elegir = || fotos.iter().filter(|f| f.fase == Fase::Elegir);
+        let (mut bytes, mut fuera) = (0, 0);
+        for f in por_elegir() {
+            let marcas = marcas_de(&mut self.marcas, f);
+            bytes += marcado(f, marcas);
+            fuera += f.archivos.iter().zip(marcas.iter()).filter(|(a, m)| a.riesgo && !**m).count();
+        }
+        let algo = por_elegir().any(|f| self.marcas.get(&f.id).is_some_and(|m| m.contains(&true)));
+        let dentro = Rect::from_min_max(pos2(r.min.x + margen, r.min.y + 3.0), pos2(r.max.x - margen, r.max.y));
+        let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(dentro).layout(Layout::right_to_left(Align::Center)));
+        let t = tamano(bytes);
+        let pulsado = estilo::boton(&mut ui, tr!("Bajar todo ({t})", "Download all ({t})"), algo).clicked();
+        ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 2.0;
+                ui.add_space(if fuera > 0 { 13.0 } else { 23.0 });
+                let n = por_elegir().count();
+                let s = tr!("{n} torrents esperan que elijas", "{n} torrents are waiting for you to choose");
+                ui.add(egui::Label::new(texto(s, 15.0, TEXTO)).truncate());
+                if fuera > 0 {
+                    let c = Texto::cuantos(fuera, ["archivo", "archivos"], ["file", "files"]);
+                    let s = tr!("Sin {c} que podría ejecutar programas", "Leaving out {c} that could run programs");
+                    ui.add(egui::Label::new(texto(s, 13.0, RIESGO)).truncate());
                 }
-                Err(e) => self.avisar(e, false),
-            }
-            self.ultima = None;
+            });
+        });
+        if pulsado {
+            por_elegir().for_each(|f| self.bajar(f));
+        }
+    }
+
+    // ---- Ajustes ----------------------------------------------------------
+
+    fn ventana_ajustes(&mut self, ctx: &egui::Context) {
+        let marco = Frame::new().fill(PANEL).inner_margin(Margin { left: 28, right: 28, top: 26, bottom: 26 });
+        let mut cerrar = false;
+        let m = egui::Modal::new(egui::Id::unique("ajustes"))
+            .frame(marco)
+            .backdrop_color(Color32::from_rgba_unmultiplied(4, 8, 20, 190))
+            .show(ctx, |ui| {
+                ui.set_width((ctx.content_rect().width() - 110.0).min(500.0));
+                ui.label(fuerte(tr!("Ajustes", "Settings"), 22.0, TEXTO));
+                ui.add_space(16.0);
+                self.ajuste_magnets(ui);
+                ui.add_space(20.0);
+                ui.horizontal(|ui| {
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        ui.scope(|ui| {
+                            // De derecha a izquierda, por eso el orden invertido.
+                            let elegida = (idioma::actual() == Idioma::Es) as usize;
+                            if let Some(i) = estilo::alternativas(ui, &["English", "Español"], elegida) {
+                                ajustes::cambiar_idioma([Idioma::En, Idioma::Es][i]);
+                            }
+                        });
+                        ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                            ui.label(texto(tr!("Idioma", "Language"), 16.0, TEXTO));
+                        });
+                    });
+                });
+                ui.add_space(26.0);
+                cerrar = estilo::boton(ui, tr!("Listo", "Done"), true).clicked();
+            });
+        let r = m.response.rect;
+        estilo::linea(&ctx.layer_painter(m.response.layer_id), Rect::from_min_size(r.min, vec2(r.width(), 3.0)));
+        if cerrar || m.should_close() {
+            self.ajustes = false;
+        }
+    }
+
+    fn ajuste_magnets(&mut self, ui: &mut Ui) {
+        let titulo = tr!("Abrir enlaces magnet con un clic", "Open magnet links with one click");
+        ui.horizontal(|ui| {
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let puede = asociar::POSIBLE && !self.asociando;
+                if estilo::interruptor(ui, self.asociado, puede, &titulo.to_string()) {
+                    self.asociando = true;
+                    self.aviso_ajustes = None;
+                    let (poner, opciones, tx, ctx) =
+                        (!self.asociado, self.opciones.clone(), self.tx.clone(), ui.ctx().clone());
+                    std::thread::spawn(move || {
+                        let r = if poner { asociar::poner(&opciones) } else { asociar::quitar() };
+                        let _ = tx.send(Entrada::Asociacion(r, asociar::activo()));
+                        ctx.request_repaint();
+                    });
+                }
+                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                    ui.label(texto(titulo.clone(), 16.0, TEXTO));
+                });
+            });
+        });
+        let s = if asociar::POSIBLE {
+            tr!(
+                "Al hacer clic en un magnet en tu navegador se abre Nitido Torrent y te enseña los archivos.",
+                "Clicking a magnet in your browser opens Nitido Torrent and shows you its files."
+            )
+        } else {
+            tr!(
+                "En macOS todavía no está disponible: copia y pega el enlace.",
+                "Not available on macOS yet: copy and paste the link."
+            )
+        };
+        ui.add(estilo::parrafo(s, 14.0, TENUE));
+        if let Some((s, bien)) = &self.aviso_ajustes {
+            ui.add_space(4.0);
+            ui.add(egui::Label::new(fuerte(s.clone(), 14.0, if *bien { VERDE } else { RIESGO })).wrap());
         }
     }
 }
 
+/// Lo marcado en cada torrent; de entrada, todo menos lo que ejecuta programas.
+fn marcas_de<'a>(marcas: &'a mut HashMap<[u8; 20], Vec<bool>>, f: &Foto) -> &'a mut Vec<bool> {
+    let m = marcas.entry(f.id).or_default();
+    if m.len() != f.archivos.len() {
+        *m = f.archivos.iter().map(|a| !a.riesgo).collect();
+    }
+    m
+}
+
+fn marcado(f: &Foto, marcas: &[bool]) -> u64 {
+    f.archivos.iter().zip(marcas).filter(|(_, m)| **m).map(|(a, _)| a.total).sum()
+}
+
 fn detalles(ui: &mut Ui, f: &Foto) {
-    let titulo = |ui: &mut Ui, s: &str| {
+    let titulo = |ui: &mut Ui, s: Texto| {
         ui.label(fuerte(s, 15.0, TEXTO));
         ui.add_space(2.0);
     };
-    let lista = |ui: &mut Ui, id: &str, n: usize, fila: &dyn Fn(usize) -> (String, String, Color32)| {
+    let lista = |ui: &mut Ui, id: &str, n: usize, fila: &dyn Fn(usize) -> (String, Texto, Color32)| {
         ui.scope(|ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
             ScrollArea::vertical().id_salt((id, f.id)).max_height(210.0).show_rows(ui, 30.0, n, |ui, filas| {
@@ -358,7 +504,7 @@ fn detalles(ui: &mut Ui, f: &Foto) {
                     let p = ui.painter();
                     p.hline(r.x_range(), r.min.y, egui::Stroke::new(1.0, LINEA));
                     let y = r.center().y;
-                    let q = p.text(pos2(r.max.x - 10.0, y), egui::Align2::RIGHT_CENTER, b, egui::FontId::proportional(13.5), TENUE);
+                    let q = p.text(pos2(r.max.x - 10.0, y), egui::Align2::RIGHT_CENTER, b.to_string(), egui::FontId::proportional(13.5), TENUE);
                     estilo::recortado(p, pos2(r.min.x, y), q.min.x - 14.0, &a, 14.0, color);
                 }
             });
@@ -367,27 +513,30 @@ fn detalles(ui: &mut Ui, f: &Foto) {
     };
     Frame::new().fill(PANEL).inner_margin(Margin { left: 20, right: 12, top: 16, bottom: 2 }).show(ui, |ui| {
         if f.fase != Fase::Elegir && !f.archivos.is_empty() {
-            titulo(ui, "Archivos");
+            titulo(ui, tr!("Archivos", "Files"));
             lista(ui, "archivos", f.archivos.len(), &|i| {
                 let a = &f.archivos[i];
                 let s = if !a.querido {
-                    "no se baja".into()
+                    tr!("no se baja", "not downloaded")
                 } else if a.hechos >= a.total {
-                    format!("listo, {}", tamano(a.total))
+                    tr!("listo, {}", "done, {}", tamano(a.total))
                 } else {
-                    format!("{} % de {}", a.hechos as u128 * 100 / a.total as u128, tamano(a.total))
+                    tr!("{} % de {}", "{}% of {}", a.hechos as u128 * 100 / a.total as u128, tamano(a.total))
                 };
                 (a.nombre.clone(), s, if a.querido { TEXTO } else { TENUE })
             });
         }
-        titulo(ui, "A quién le pregunta");
-        let s = "Reciben el identificador del torrent y ven tu IP. Aparte de ellos y de los peers de abajo, Nitido Torrent no contacta con nadie.";
+        titulo(ui, tr!("A quién le pregunta", "Who it asks"));
+        let s = tr!(
+            "Reciben el identificador del torrent y ven tu IP. Aparte de ellos y de los peers de abajo, Nitido Torrent no contacta con nadie.",
+            "They receive the torrent's identifier and see your IP. Apart from them and the peers below, Nitido Torrent contacts nobody."
+        );
         ui.add(estilo::parrafo(s, 13.5, TENUE));
         ui.add_space(4.0);
-        lista(ui, "fuentes", f.fuentes.len(), &|i| (f.fuentes[i].0.clone(), f.fuentes[i].1.clone(), TEXTO));
-        titulo(ui, "Con quién intercambia");
+        lista(ui, "fuentes", f.fuentes.len(), &|i| (f.fuentes[i].0.to_string(), f.fuentes[i].1.clone(), TEXTO));
+        titulo(ui, tr!("Con quién intercambia", "Who it exchanges with"));
         if f.peers.is_empty() {
-            ui.label(texto("Nadie conectado en este momento.", 13.5, TENUE));
+            ui.label(texto(tr!("Nadie conectado en este momento.", "Nobody connected right now."), 13.5, TENUE));
             ui.add_space(16.0);
         } else {
             lista(ui, "peers", f.peers.len(), &|i| (f.peers[i].0.clone(), f.peers[i].1.clone(), TEXTO));
@@ -410,6 +559,14 @@ impl eframe::App for App {
                 #[cfg(not(any(windows, target_os = "macos")))]
                 Entrada::Archivo(p) => self.agregar_archivo(&p),
                 Entrada::Asociado(a) => self.asociado = a,
+                Entrada::Asociacion(r, a) => {
+                    self.asociado = a;
+                    self.asociando = false;
+                    self.aviso_ajustes = Some(match r {
+                        Ok(s) => (s, true),
+                        Err(e) => (frase(e), false),
+                    });
+                }
                 #[cfg(not(any(windows, target_os = "macos")))]
                 Entrada::Aviso(s, bien) => self.avisar(s, bien),
             }
@@ -458,15 +615,22 @@ impl eframe::App for App {
             pos2(todo.min.x + margen, todo.min.y + 20.0),
             pos2(todo.max.x - margen, todo.max.y),
         )));
+        let fotos = std::mem::take(&mut self.fotos);
+        let varios = fotos.iter().filter(|f| f.fase == Fase::Elegir).count() > 1;
+        let barra = if varios { 72.0 } else { 0.0 };
+        if varios {
+            let r = Rect::from_min_max(pos2(todo.min.x, todo.max.y - barra), todo.max);
+            self.barra_bajar_todo(ui, r, margen, &fotos);
+        }
         let ui = &mut dentro;
         self.cabecera(ui);
         ui.add_space(12.0);
         self.entrada(ui);
-        let fotos = std::mem::take(&mut self.fotos);
         // La barra de desplazamiento va en el margen, fuera del contenido.
         let ancho = ui.available_width();
         let mut lista = ui.available_rect_before_wrap();
         lista.max.x += margen - 4.0;
+        lista.max.y = todo.max.y - barra;
         let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(lista));
         ScrollArea::vertical().auto_shrink(false).show(&mut ui, |ui| {
             ui.set_max_width(ancho);
@@ -479,6 +643,9 @@ impl eframe::App for App {
             ui.add_space(30.0);
         });
         self.fotos = fotos;
+        if self.ajustes {
+            self.ventana_ajustes(ui.ctx());
+        }
         if ui.input(|i| !i.raw.hovered_files.is_empty()) {
             ui.painter().rect_stroke(todo, 0.0, egui::Stroke::new(5.0, CIAN), egui::StrokeKind::Inside);
         }
@@ -491,19 +658,29 @@ impl eframe::App for App {
     }
 }
 
-fn leer_torrent(ruta: &Path) -> Result<(Magnet, Option<Meta>), String> {
+/// Convierte un mensaje de error en una frase: mayúscula al principio y punto.
+fn frase(e: Texto) -> Texto {
+    let f = |s: String| {
+        let mut c = s.chars();
+        let s: String = c.next().into_iter().flat_map(char::to_uppercase).chain(c).collect();
+        format!("{}.", s.trim_end_matches('.'))
+    };
+    Texto::doble(|| f(e.to_string()), || f(e.to_string()))
+}
+
+fn leer_torrent(ruta: &Path) -> Result<(Magnet, Option<Meta>), Texto> {
     let nombre = ruta.file_name().unwrap_or_default().to_string_lossy();
-    let n = std::fs::metadata(ruta).map_err(|_| format!("no se pudo abrir «{nombre}»"))?.len();
+    let n = std::fs::metadata(ruta).map_err(|_| tr!("no se pudo abrir «{nombre}»", "couldn't open \u{201c}{nombre}\u{201d}"))?.len();
     if n > MAX_TORRENT {
-        return Err(format!("«{nombre}» es demasiado grande para ser un archivo .torrent"));
+        return Err(tr!("«{nombre}» es demasiado grande para ser un archivo .torrent", "\u{201c}{nombre}\u{201d} is too large to be a .torrent file"));
     }
-    let b = std::fs::read(ruta).map_err(|_| format!("no se pudo abrir «{nombre}»"))?;
-    let (m, meta) = Meta::de_torrent(&b).map_err(|_| format!("«{nombre}» no es un archivo .torrent válido"))?;
+    let b = std::fs::read(ruta).map_err(|_| tr!("no se pudo abrir «{nombre}»", "couldn't open \u{201c}{nombre}\u{201d}"))?;
+    let (m, meta) = Meta::de_torrent(&b).map_err(|_| tr!("«{nombre}» no es un archivo .torrent válido", "\u{201c}{nombre}\u{201d} isn't a valid .torrent file"))?;
     Ok((m, Some(meta)))
 }
 
 /// Opciones y, si lo hay, qué abrir.
-fn leer_orden() -> Result<(Opciones, Option<String>), String> {
+fn leer_orden() -> Result<(Opciones, Option<String>), Texto> {
     let mut o = Opciones::default();
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
@@ -513,12 +690,15 @@ fn leer_orden() -> Result<(Opciones, Option<String>), String> {
             let resto: Vec<String> = args.collect();
             return match &resto[..] {
                 [m] if es_magnet(m) => Ok((o, Some(m.clone()))),
-                _ => Err("El enlace que llegó no es un magnet válido.".into()),
+                _ => Err(tr!("El enlace que llegó no es un magnet válido.", "The link received isn't a valid magnet.")),
             };
         }
         if !o.leer(&a, &mut args)? {
             if a.starts_with('-') || args.next().is_some() {
-                return Err(format!("No conozco la opción «{a}». Para la terminal está «nitido-terminal»."));
+                return Err(tr!(
+                    "No conozco la opción «{a}». Para la terminal está «nitido-terminal».",
+                    "Unknown option \u{201c}{a}\u{201d}. For the terminal there is \u{201c}nitido-terminal\u{201d}."
+                ));
             }
             return Ok((o, Some(a)));
         }
@@ -526,7 +706,7 @@ fn leer_orden() -> Result<(Opciones, Option<String>), String> {
     Ok((o, None))
 }
 
-fn arrancar() -> Result<(), String> {
+fn arrancar() -> Result<(), Texto> {
     let (o, objetivo) = leer_orden()?;
     let abrir = match objetivo {
         Some(s) if es_magnet(&s) => Some((Magnet::leer(&s)?, None)),
@@ -538,7 +718,7 @@ fn arrancar() -> Result<(), String> {
         return Ok(());
     }
     let ses = Sesion::nueva(o.cfg)?;
-    let icono = eframe::icon_data::from_png_bytes(include_bytes!("../../recursos/icono-128.png")).map_err(|e| e.to_string())?;
+    let icono = eframe::icon_data::from_png_bytes(include_bytes!("../../recursos/icono-128.png")).map_err(|e| tr!("{e}", "{e}"))?;
     // Se usa una sola vez, en el intento que consiga abrir la ventana.
     let inicio = Rc::new(Cell::new(Some((ses, o.escritas, abrir))));
     let mut error = String::new();
@@ -557,7 +737,7 @@ fn arrancar() -> Result<(), String> {
         };
         let i = inicio.clone();
         let crear = move |cc: &eframe::CreationContext<'_>| -> Result<Box<dyn eframe::App>, _> {
-            let (ses, escritas, abrir) = i.take().ok_or("la ventana ya se había creado")?;
+            let (ses, escritas, abrir) = i.take().ok_or("window already created")?;
             let app = App::nueva(&cc.egui_ctx, ses, escritas);
             if let Some((m, meta)) = abrir {
                 // Si ya estaba en la lista restaurada, basta con mostrarla.
@@ -567,17 +747,28 @@ fn arrancar() -> Result<(), String> {
         };
         match eframe::run_native("Nitido Torrent", nativas, Box::new(crear)) {
             Ok(()) => return Ok(()),
-            Err(e) => error = e.to_string(),
+            Err(e) => {
+                // Sin escritorio no hay segundo intento que valga: se muestra la causa real.
+                let sin_escritorio = matches!(e, eframe::Error::WinitEventLoop(_));
+                error = e.to_string();
+                if sin_escritorio {
+                    break;
+                }
+            }
         }
     }
-    Err(format!("No se pudo abrir la ventana. Actualizar los controladores de la tarjeta gráfica suele arreglarlo.\n\n{error}"))
+    Err(tr!(
+        "No se pudo abrir la ventana. Actualizar los controladores de la tarjeta gráfica suele arreglarlo.\n\n{error}",
+        "The window couldn't be opened. Updating your graphics card drivers usually fixes it.\n\n{error}"
+    ))
 }
 
 fn main() {
+    ajustes::cargar();
     if let Err(e) = arrancar() {
         eprintln!("Error: {e}");
         #[cfg(any(windows, target_os = "macos"))]
-        rfd::MessageDialog::new().set_level(rfd::MessageLevel::Error).set_title("Nitido Torrent").set_description(&e).show();
+        rfd::MessageDialog::new().set_level(rfd::MessageLevel::Error).set_title("Nitido Torrent").set_description(e.to_string()).show();
         std::process::exit(1);
     }
 }

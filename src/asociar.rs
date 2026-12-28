@@ -7,6 +7,8 @@
 //!   Linux    ~/.local/share/applications/nitido.desktop y `xdg-mime`
 //!   macOS    no admitido: allí hace falta una aplicación empaquetada
 
+use crate::idioma::Texto;
+use crate::tr;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 
@@ -15,16 +17,16 @@ pub const POSIBLE: bool = cfg!(windows) || cfg!(all(unix, not(target_os = "macos
 /// El símbolo del logo, para el menú de aplicaciones de Linux.
 const ICONO: &str = include_str!("../recursos/icono.svg");
 
-fn programa() -> Result<String, String> {
-    let mut p = std::env::current_exe().map_err(|e| format!("no sé dónde está el programa: {e}"))?;
+fn programa() -> Result<String, Texto> {
+    let mut p = std::env::current_exe().map_err(|e| tr!("no sé dónde está el programa: {e}", "can't tell where the program is: {e}"))?;
     // Los enlaces los abre la ventana, aunque se pida desde la terminal.
     if p.file_stem().is_some_and(|n| n == "nitido-terminal") {
         p.set_file_name(format!("nitido-torrent{}", std::env::consts::EXE_SUFFIX));
         if !p.is_file() {
-            return Err("no encuentro «nitido-torrent» junto a este programa".into());
+            return Err(tr!("no encuentro «nitido-torrent» junto a este programa", "can't find “nitido-torrent” next to this program"));
         }
     }
-    p.into_os_string().into_string().map_err(|_| "la ruta del programa tiene caracteres extraños".into())
+    p.into_os_string().into_string().map_err(|_| tr!("la ruta del programa tiene caracteres extraños", "the program's path has unusual characters"))
 }
 
 /// Herramienta del sistema por su ruta completa: así nadie puede colar otra
@@ -61,23 +63,23 @@ pub fn activo() -> bool {
 }
 
 /// `opciones` son las que quieres que se usen también al abrir un enlace.
-pub fn poner(opciones: &[String]) -> Result<String, String> {
+pub fn poner(opciones: &[String]) -> Result<Texto, Texto> {
     if cfg!(windows) {
         windows::poner(opciones)
     } else if POSIBLE {
         linux::poner(opciones)
     } else {
-        Err("en macOS todavía hay que copiar y pegar el enlace".into())
+        Err(tr!("en macOS todavía hay que copiar y pegar el enlace", "on macOS you still need to copy and paste the link"))
     }
 }
 
-pub fn quitar() -> Result<String, String> {
+pub fn quitar() -> Result<Texto, Texto> {
     if cfg!(windows) {
         windows::quitar()
     } else if POSIBLE {
         linux::quitar()
     } else {
-        Err("en macOS no hay nada que quitar".into())
+        Err(tr!("en macOS no hay nada que quitar", "there is nothing to remove on macOS"))
     }
 }
 
@@ -99,14 +101,14 @@ mod windows {
         correr(c)
     }
 
-    fn escribir(clave: &str, nombre: Option<&str>, valor: &str) -> Result<(), String> {
+    fn escribir(clave: &str, nombre: Option<&str>, valor: &str) -> Result<(), Texto> {
         let mut a = vec!["add", clave];
         match nombre {
             Some(n) => a.extend(["/v", n]),
             None => a.push("/ve"),
         }
         a.extend(["/t", "REG_SZ", "/d", valor, "/f"]);
-        reg(&a).map(|_| ()).ok_or_else(|| "Windows no dejó guardar el cambio en el registro".into())
+        reg(&a).map(|_| ()).ok_or_else(|| tr!("Windows no dejó guardar el cambio en el registro", "Windows didn't allow the change to be saved in the registry"))
     }
 
     /// `reg` responde en la codificación de la consola, así que la ruta se
@@ -132,15 +134,15 @@ mod windows {
     }
 
     /// Reglas de comillas de Windows: las barras finales se duplican.
-    pub fn citar(s: &str) -> Result<String, String> {
+    pub fn citar(s: &str) -> Result<String, Texto> {
         if s.contains(['"', '%']) {
-            return Err(format!("la ruta «{s}» tiene comillas o «%»; muévelo a otra carpeta"));
+            return Err(tr!("la ruta «{s}» tiene comillas o «%»; muévelo a otra carpeta", "the path “{s}” has quotes or “%”; move it to another folder"));
         }
         let barras = s.len() - s.trim_end_matches('\\').len();
         Ok(format!("\"{s}{}\"", "\\".repeat(barras)))
     }
 
-    pub fn orden(programa: &str, opciones: &[String]) -> Result<String, String> {
+    pub fn orden(programa: &str, opciones: &[String]) -> Result<String, Texto> {
         let mut r = citar(programa)?;
         for o in opciones {
             r += " ";
@@ -149,13 +151,13 @@ mod windows {
         Ok(format!("{r} {MARCA}"))
     }
 
-    pub fn poner(opciones: &[String]) -> Result<String, String> {
+    pub fn poner(opciones: &[String]) -> Result<Texto, Texto> {
         let orden = orden(&programa()?, opciones)?;
         if !es_nuestra() && reg(&["query", CLASE]).is_some() {
-            reg(&["copy", CLASE, ANTERIOR, "/s", "/f"]).ok_or("no se pudo guardar la configuración anterior")?;
+            reg(&["copy", CLASE, ANTERIOR, "/s", "/f"]).ok_or_else(|| tr!("no se pudo guardar la configuración anterior", "the previous setting couldn't be saved"))?;
         }
         for clase in [CLASE, PROPIA] {
-            escribir(clase, None, "URL:Enlace magnet")?;
+            escribir(clase, None, "URL:Magnet link")?;
             escribir(clase, Some("URL Protocol"), "")?;
             escribir(&format!(r"{clase}\shell\open\command"), None, &orden)?;
         }
@@ -163,22 +165,25 @@ mod windows {
         let cap = format!(r"{DATOS}\Capabilities");
         escribir(&cap, Some("ApplicationName"), "Nitido Torrent")?;
         escribir(&cap, Some("ApplicationIcon"), &format!("{},0", programa()?))?;
-        escribir(&cap, Some("ApplicationDescription"), "Cliente BitTorrent")?;
+        escribir(&cap, Some("ApplicationDescription"), "BitTorrent client")?;
         escribir(&format!(r"{cap}\URLAssociations"), Some("magnet"), "Nitido.Magnet")?;
         escribir(REGISTRADAS, Some("Nitido"), r"Software\Nitido\Capabilities")?;
         escribir(DATOS, Some("Ruta"), &huella().unwrap_or_default())?;
         Ok(if otro_elegido() {
-            "Falta un paso: Windows tiene elegido otro programa. En Configuración, Aplicaciones, Aplicaciones \
-             predeterminadas, busca «magnet» y elige Nitido Torrent."
-                .into()
+            tr!(
+                "Falta un paso: Windows tiene elegido otro programa. En Configuración, Aplicaciones, Aplicaciones \
+                 predeterminadas, busca «magnet» y elige Nitido Torrent.",
+                "One more step: Windows has another program selected. In Settings, Apps, Default apps, search for \
+                 \u{201c}magnet\u{201d} and choose Nitido Torrent."
+            )
         } else {
-            "Listo: los enlaces magnet se abrirán con Nitido Torrent. Si el navegador pregunta, acepta.".into()
+            tr!("Listo: los enlaces magnet se abrirán con Nitido Torrent. Si el navegador pregunta, acepta.", "Done: magnet links will open in Nitido Torrent. If your browser asks, accept.")
         })
     }
 
-    pub fn quitar() -> Result<String, String> {
+    pub fn quitar() -> Result<Texto, Texto> {
         if es_nuestra() {
-            reg(&["delete", CLASE, "/f"]).ok_or("Windows no dejó quitar el cambio")?;
+            reg(&["delete", CLASE, "/f"]).ok_or_else(|| tr!("Windows no dejó quitar el cambio", "Windows didn't allow the change to be removed"))?;
             if reg(&["query", ANTERIOR]).is_some() {
                 reg(&["copy", ANTERIOR, CLASE, "/s", "/f"]);
             }
@@ -186,7 +191,7 @@ mod windows {
         reg(&["delete", PROPIA, "/f"]);
         reg(&["delete", REGISTRADAS, "/v", "Nitido", "/f"]);
         reg(&["delete", DATOS, "/f"]);
-        Ok("Los enlaces magnet ya no se abren con Nitido Torrent.".into())
+        Ok(tr!("Los enlaces magnet ya no se abren con Nitido Torrent.", "Magnet links no longer open in Nitido Torrent."))
     }
 }
 
@@ -197,18 +202,18 @@ mod linux {
     const TIPO: &str = "x-scheme-handler/magnet";
     const NOMBRE: &str = "nitido.desktop";
 
-    fn archivo() -> Result<PathBuf, String> {
+    fn archivo() -> Result<PathBuf, Texto> {
         let datos = std::env::var_os("XDG_DATA_HOME")
             .filter(|x| !x.is_empty())
             .map(PathBuf::from)
             .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share")))
-            .ok_or("no encuentro tu carpeta personal")?;
+            .ok_or_else(|| tr!("no encuentro tu carpeta personal", "can't find your home folder"))?;
         Ok(datos.join("applications").join(NOMBRE))
     }
 
     /// El icono va junto a los demás de tu usuario, en `icons`.
-    fn icono() -> Result<PathBuf, String> {
-        let datos = archivo()?.parent().and_then(|p| p.parent()).ok_or("ruta inesperada")?.to_path_buf();
+    fn icono() -> Result<PathBuf, Texto> {
+        let datos = archivo()?.parent().and_then(|p| p.parent()).ok_or_else(|| tr!("ruta inesperada", "unexpected path"))?.to_path_buf();
         Ok(datos.join("icons/hicolor/scalable/apps/nitido-torrent.svg"))
     }
 
@@ -219,9 +224,9 @@ mod linux {
     }
 
     /// Reglas de comillas de los archivos .desktop.
-    pub fn citar(s: &str) -> Result<String, String> {
+    pub fn citar(s: &str) -> Result<String, Texto> {
         if s.chars().any(|c| c.is_control()) {
-            return Err("la ruta tiene caracteres extraños".into());
+            return Err(tr!("la ruta tiene caracteres extraños", "the path has unusual characters"));
         }
         // Sin comillas si no hacen falta: `xdg-open` a secas no las entiende.
         if s.chars().all(|c| c.is_alphanumeric() || "/._-:+,@".contains(c)) {
@@ -243,7 +248,7 @@ mod linux {
         Ok(r + "\"")
     }
 
-    pub fn orden(programa: &str, opciones: &[String]) -> Result<String, String> {
+    pub fn orden(programa: &str, opciones: &[String]) -> Result<String, Texto> {
         let mut r = citar(programa)?;
         for o in opciones {
             r += " ";
@@ -279,26 +284,26 @@ mod linux {
         s.lines().find_map(|l| l.strip_prefix("X-Nitido-Anterior=")).filter(|a| !a.is_empty()).map(String::from)
     }
 
-    pub fn poner(opciones: &[String]) -> Result<String, String> {
+    pub fn poner(opciones: &[String]) -> Result<Texto, Texto> {
         let a = archivo()?;
-        let antes = actual().ok_or("falta la herramienta xdg-mime (paquete xdg-utils)")?;
+        let antes = actual().ok_or_else(|| tr!("falta la herramienta xdg-mime (paquete xdg-utils)", "the xdg-mime tool is missing (xdg-utils package)"))?;
         let antes = if antes == NOMBRE { anterior().unwrap_or_default() } else { antes };
         let s = format!(
-            "[Desktop Entry]\nType=Application\nName=Nitido Torrent\nComment=Cliente BitTorrent\nExec={}\nIcon=nitido-torrent\nTerminal=false\n\
+            "[Desktop Entry]\nType=Application\nName=Nitido Torrent\nComment=BitTorrent client\nComment[es]=Cliente BitTorrent\nExec={}\nIcon=nitido-torrent\nTerminal=false\n\
              Categories=Network;FileTransfer;P2P;\nMimeType={TIPO};\nX-Nitido-Anterior={antes}\n",
             orden(&programa()?, opciones)?
         );
         let dir = a.parent().unwrap();
-        fs::create_dir_all(dir).and_then(|_| fs::write(&a, s)).map_err(|e| format!("no se pudo guardar: {e}"))?;
+        fs::create_dir_all(dir).and_then(|_| fs::write(&a, s)).map_err(|e| tr!("no se pudo guardar: {e}", "couldn't save: {e}"))?;
         // Sin icono también funciona, así que un fallo aquí no detiene nada.
         if let Ok(i) = icono() {
             let _ = fs::create_dir_all(i.parent().unwrap()).and_then(|_| fs::write(&i, super::ICONO));
         }
-        xdg_mime(&["default", NOMBRE, TIPO]).ok_or("xdg-mime no aceptó el cambio")?;
-        Ok("Listo: los enlaces magnet se abrirán con Nitido Torrent. Si el navegador pregunta, acepta.".into())
+        xdg_mime(&["default", NOMBRE, TIPO]).ok_or_else(|| tr!("xdg-mime no aceptó el cambio", "xdg-mime didn't accept the change"))?;
+        Ok(tr!("Listo: los enlaces magnet se abrirán con Nitido Torrent. Si el navegador pregunta, acepta.", "Done: magnet links will open in Nitido Torrent. If your browser asks, accept."))
     }
 
-    pub fn quitar() -> Result<String, String> {
+    pub fn quitar() -> Result<Texto, Texto> {
         let antes = anterior();
         let era = actual().as_deref() == Some(NOMBRE);
         let _ = fs::remove_file(archivo()?);
@@ -306,7 +311,7 @@ mod linux {
         if let Some(x) = antes.filter(|_| era) {
             xdg_mime(&["default", &x, TIPO]);
         }
-        Ok("Los enlaces magnet ya no se abren con Nitido Torrent.".into())
+        Ok(tr!("Los enlaces magnet ya no se abren con Nitido Torrent.", "Magnet links no longer open in Nitido Torrent."))
     }
 }
 

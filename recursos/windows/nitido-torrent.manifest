@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
-  <assemblyIdentity type="win32" name="NitidoTorrent" version="0.3.1.0"/>
+  <assemblyIdentity type="win32" name="NitidoTorrent" version="0.4.0.0"/>
   <description>Nitido Torrent</description>
   <!-- Funciona con los permisos normales de tu usuario; nunca pide ser administrador. -->
   <trustInfo xmlns="urn:schemas-microsoft-com:asm.v3">

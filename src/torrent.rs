@@ -1,6 +1,8 @@
 //! Un torrent de principio a fin: conseguir metadatos, dejar elegir archivos,
 //! revisar el disco, repartir el trabajo entre peers y cerrar limpiamente.
 
+use crate::idioma::Texto;
+use crate::tr;
 use crate::conexion::{self, Ficha};
 use crate::dht::Dht;
 use crate::disco::Disco;
@@ -54,7 +56,7 @@ struct Candidato {
 
 pub struct Tracker {
     pub url: String,
-    pub estado: Mutex<String>,
+    pub estado: Mutex<Texto>,
 }
 
 pub struct Torrent {
@@ -64,7 +66,7 @@ pub struct Torrent {
     pub peer_id: [u8; 20],
     pub meta: OnceLock<Arc<Meta>>,
     fase: Mutex<Fase>,
-    error: Mutex<String>,
+    error: Mutex<Texto>,
     eleccion: Mutex<Option<Vec<bool>>>,
     pub disco: OnceLock<Arc<Disco>>,
     pub selector: Mutex<Option<Selector>>,
@@ -76,20 +78,28 @@ pub struct Torrent {
     agenda: Mutex<HashMap<SocketAddr, Candidato>>,
     pub peers: Mutex<HashMap<u64, Arc<Ficha>>>,
     pub trackers: Vec<Tracker>,
-    pub dht_estado: Mutex<String>,
+    pub dht_estado: Mutex<Texto>,
     pub ranuras: AtomicUsize,
     pub esperando: AtomicUsize,
     cubo: Mutex<(f64, Instant)>,
     pub revisadas: AtomicUsize,
     despedidas: AtomicUsize,
     siguiente_id: AtomicU64,
+    /// Cuántos torrents están conectándose ahora, contando éste.
+    activos: Arc<AtomicUsize>,
 }
 
 pub const RANURAS: usize = 8;
 
+/// Tope de conexiones entre todos los torrents. Con «bajar todo» puede haber
+/// decenas a la vez, y muchos routers domésticos se ahogan con miles.
+const MAX_CONEXIONES: usize = 240;
+
 impl Torrent {
     /// `eleccion`: qué archivos bajar; `None` deja el torrent esperando a que se elija.
-    pub fn iniciar(cfg: Arc<Config>, dht: Option<Arc<Dht>>, magnet: Magnet, meta: Option<Meta>) -> Arc<Torrent> {
+    fn iniciar(
+        cfg: Arc<Config>, dht: Option<Arc<Dht>>, activos: Arc<AtomicUsize>, magnet: Magnet, meta: Option<Meta>,
+    ) -> Arc<Torrent> {
         let mut peer_id = *b"-NI0100-000000000000";
         for (d, a) in peer_id[8..].iter_mut().zip(aleatorio::<12>()) {
             *d = b'a' + a % 26;
@@ -97,7 +107,7 @@ impl Torrent {
         let trackers = magnet
             .trackers
             .iter()
-            .map(|u| Tracker { url: u.clone(), estado: Mutex::new("en espera".into()) })
+            .map(|u| Tracker { url: u.clone(), estado: Mutex::new(tr!("en espera", "waiting")) })
             .collect();
         let t = Arc::new(Torrent {
             cfg,
@@ -118,13 +128,14 @@ impl Torrent {
             agenda: Mutex::default(),
             peers: Mutex::default(),
             trackers,
-            dht_estado: Mutex::new("en espera".into()),
+            dht_estado: Mutex::new(tr!("en espera", "waiting")),
             ranuras: AtomicUsize::new(0),
             esperando: AtomicUsize::new(0),
             cubo: Mutex::new((0.0, Instant::now())),
             revisadas: AtomicUsize::new(0),
             despedidas: AtomicUsize::new(0),
             siguiente_id: AtomicU64::new(1),
+            activos,
         });
         if let Some(m) = meta {
             t.fijar_meta(m);
@@ -155,11 +166,11 @@ impl Torrent {
         }
     }
 
-    pub fn error(&self) -> String {
+    pub fn error(&self) -> Texto {
         candado(&self.error).clone()
     }
 
-    pub fn fallar(&self, motivo: String) {
+    pub fn fallar(&self, motivo: Texto) {
         *candado(&self.error) = motivo;
         *candado(&self.fase) = Fase::Error;
     }
@@ -168,7 +179,7 @@ impl Torrent {
         match (self.meta.get(), &self.magnet.nombre) {
             (Some(m), _) => m.nombre.clone(),
             (None, Some(n)) => n.clone(),
-            _ => "Torrent sin nombre".into(),
+            _ => tr!("Torrent sin nombre", "Unnamed torrent").to_string(),
         }
     }
 
@@ -211,7 +222,7 @@ impl Torrent {
         candado(&self.agenda).len()
     }
 
-    pub fn anotar(&self, texto: impl FnOnce() -> String) {
+    pub fn anotar<T: std::fmt::Display>(&self, texto: impl FnOnce() -> T) {
         if self.cfg.verboso {
             eprintln!("  {}", texto());
         }
@@ -225,13 +236,13 @@ impl Torrent {
         (0, self.meta.get().map_or(0, |m| m.total))
     }
 
-    pub fn elegir(&self, querido: Vec<bool>) -> Result<(), String> {
-        let m = self.meta.get().ok_or("todavía no se conoce la lista de archivos")?;
+    pub fn elegir(&self, querido: Vec<bool>) -> Result<(), Texto> {
+        let m = self.meta.get().ok_or_else(|| tr!("todavía no se conoce la lista de archivos", "the file list isn't known yet"))?;
         if self.fase() != Fase::Elegir {
-            return Err("la descarga ya empezó".into());
+            return Err(tr!("la descarga ya empezó", "the download has already started"));
         }
         if querido.len() != m.archivos.len() || !querido.iter().any(|q| *q) {
-            return Err("elige al menos un archivo".into());
+            return Err(tr!("elige al menos un archivo", "choose at least one file"));
         }
         *candado(&self.eleccion) = Some(querido);
         Ok(())
@@ -249,7 +260,7 @@ impl Torrent {
     pub fn metadatos_recibidos(&self, crudo: &[u8]) {
         match Meta::de_info(crudo) {
             Ok(m) => self.fijar_meta(m),
-            Err(e) => self.fallar(format!("Este torrent está mal hecho: {e}")),
+            Err(e) => self.fallar(tr!("Este torrent está mal hecho: {e}", "This torrent is malformed: {e}")),
         }
     }
 
@@ -300,7 +311,7 @@ impl Torrent {
         if let Some(f) = candado(&self.peers).get(autor) {
             candado(&self.agenda).entry(f.dir).or_default().vetado = true;
             f.vetado.store(true, SeqCst);
-            self.anotar(|| format!("{} vetado: envió datos corruptos", f.dir));
+            self.anotar(|| tr!("{} vetado: envió datos corruptos", "{} banned: sent corrupt data", f.dir));
         }
     }
 
@@ -331,6 +342,7 @@ impl Torrent {
 
     fn gestor(self: Arc<Self>) {
         let mut marca = (Instant::now(), 0u64, 0u64);
+        let mut cuento = false; // si este torrent está sumado en `activos`
         while !self.detenido() {
             thread::sleep(Duration::from_millis(100));
             let dt = marca.0.elapsed().as_secs_f64();
@@ -350,11 +362,17 @@ impl Torrent {
             if self.fase() == Fase::Descargando && self.disco.get().is_some_and(|d| d.todo_terminado()) {
                 self.pasar_a(Fase::Completo);
             }
-            if !self.activo() {
+            let activo = self.activo();
+            if activo != cuento {
+                cuento = activo;
+                if activo { self.activos.fetch_add(1, SeqCst) } else { self.activos.fetch_sub(1, SeqCst) };
+            }
+            if !activo {
                 continue;
             }
+            let mi_parte = (MAX_CONEXIONES / self.activos.load(SeqCst).max(1)).clamp(6, self.cfg.max_peers.max(6));
             for _ in 0..10 {
-                if candado(&self.peers).len() >= self.cfg.max_peers {
+                if candado(&self.peers).len() >= mi_parte.min(self.cfg.max_peers) {
                     break;
                 }
                 let Some(d) = self.proximo_peer() else { break };
@@ -366,6 +384,9 @@ impl Torrent {
                     break;
                 }
             }
+        }
+        if cuento {
+            self.activos.fetch_sub(1, SeqCst);
         }
     }
 
@@ -388,7 +409,7 @@ impl Torrent {
             let entero = meta.piezas_de(i).all(|p| r.lista[p]);
             if disco.querido[i] && !meta.archivos[i].relleno && !disco.terminado(i) && entero {
                 if let Err(e) = disco.finalizar(i) {
-                    return self.fallar(format!("No se pudo guardar el archivo: {e}"));
+                    return self.fallar(tr!("No se pudo guardar el archivo: {e}", "Couldn't save the file: {e}"));
                 }
             }
         }
@@ -399,7 +420,7 @@ impl Torrent {
 
     fn hilo_tracker(self: Arc<Self>, i: usize) {
         let tr = &self.trackers[i];
-        let di = |s: String| *candado(&tr.estado) = s;
+        let di = |s: Texto| *candado(&tr.estado) = s;
         let mut presente = false;
         let mut avisado = false; // ya dijimos «completado»
         let mut fallos = 0u32;
@@ -429,7 +450,7 @@ impl Torrent {
                     let _ = mandar(Evento::Detenido, true);
                     presente = false;
                     proximo = Instant::now();
-                    di("avisado de que nos fuimos".into());
+                    di(tr!("avisado de que nos fuimos", "told that we left"));
                 }
                 if self.detenido() {
                     self.despedidas.fetch_add(1, SeqCst);
@@ -444,7 +465,7 @@ impl Torrent {
                 thread::sleep(Duration::from_millis(100));
                 continue;
             }
-            di("preguntando…".into());
+            di(tr!("preguntando…", "asking…"));
             let ev = if recien { Evento::Completado } else if presente { Evento::Nada } else { Evento::Empezado };
             match mandar(ev, false) {
                 Ok(r) => {
@@ -453,11 +474,11 @@ impl Torrent {
                     fallos = 0;
                     let n = self.agregar_peers(r.peers.iter().copied());
                     di(match r.peers.len() {
-                        0 => "respondió, pero sin peers".into(),
-                        1 => "respondió con 1 peer".into(),
-                        n => format!("respondió con {n} peers"),
+                        0 => tr!("respondió, pero sin peers", "answered, but with no peers"),
+                        1 => tr!("respondió con 1 peer", "answered with 1 peer"),
+                        n => tr!("respondió con {n} peers", "answered with {n} peers"),
                     });
-                    self.anotar(|| format!("{}: {} peers ({n} nuevos)", tr.url, r.peers.len()));
+                    self.anotar(|| tr!("{}: {} peers ({n} nuevos)", "{}: {} peers ({n} new)", tr.url, r.peers.len()));
                     proximo = Instant::now() + r.cada.clamp(Duration::from_secs(60), Duration::from_secs(1800));
                 }
                 Err(e) => {
@@ -472,23 +493,23 @@ impl Torrent {
 
     fn hilo_dht(self: Arc<Self>) {
         let dht = self.dht.clone().unwrap();
-        let di = |s: String| *candado(&self.dht_estado) = s;
+        let di = |s: Texto| *candado(&self.dht_estado) = s;
         while !self.detenido() {
             if self.meta.get().is_some_and(|m| m.privado) {
-                return di("desactivada: el torrent es privado".into());
+                return di(tr!("desactivada: el torrent es privado", "off: this torrent is private"));
             }
             if !self.activo() {
                 thread::sleep(Duration::from_millis(200));
                 continue;
             }
-            di("buscando…".into());
+            di(tr!("buscando…", "searching…"));
             let mut hallados = 0;
             let nodos = dht.buscar(&self.magnet.info_hash, &|| self.activo(), &mut |p| {
                 hallados += p.len();
                 self.agregar_peers(p);
             });
-            di(if nodos == 0 { "no responde".into() } else { format!("{nodos} nodos respondieron, {hallados} peers") });
-            self.anotar(|| format!("DHT: {nodos} nodos, {hallados} peers"));
+            di(if nodos == 0 { tr!("no responde", "not responding") } else { tr!("{nodos} nodos respondieron, {hallados} peers", "{nodos} nodes answered, {hallados} peers") });
+            self.anotar(|| tr!("DHT: {nodos} nodos, {hallados} peers", "DHT: {nodos} nodes, {hallados} peers"));
             let espera = if self.conocidos() < 10 { 30 } else { 300 };
             let t0 = Instant::now();
             while t0.elapsed() < Duration::from_secs(espera) && !self.detenido() {
@@ -503,15 +524,16 @@ pub struct Sesion {
     pub cfg: Arc<Config>,
     dht: Option<Arc<Dht>>,
     pub torrents: Mutex<Vec<Arc<Torrent>>>,
+    activos: Arc<AtomicUsize>,
 }
 
 impl Sesion {
-    pub fn nueva(cfg: Config) -> Result<Arc<Sesion>, String> {
+    pub fn nueva(cfg: Config) -> Result<Arc<Sesion>, Texto> {
         let cfg = Arc::new(cfg);
         let dht = cfg.usar_dht.then(|| Arc::new(Dht::nuevo(cfg.dht_nodos.clone(), cfg.permitir_local)));
-        let s = Arc::new(Sesion { cfg: cfg.clone(), dht, torrents: Mutex::default() });
+        let s = Arc::new(Sesion { cfg: cfg.clone(), dht, torrents: Mutex::default(), activos: Arc::default() });
         if let Some(p) = cfg.puerto {
-            let l = TcpListener::bind(("0.0.0.0", p)).map_err(|e| format!("no se pudo abrir el puerto {p}: {e}"))?;
+            let l = TcpListener::bind(("0.0.0.0", p)).map_err(|e| tr!("no se pudo abrir el puerto {p}: {e}", "couldn't open port {p}: {e}"))?;
             let s = s.clone();
             thread::spawn(move || {
                 let abiertas = Arc::new(AtomicUsize::new(0));
@@ -535,12 +557,12 @@ impl Sesion {
         candado(&self.torrents).iter().find(|t| t.magnet.info_hash == info_hash).cloned()
     }
 
-    pub fn agregar(&self, m: Magnet, meta: Option<Meta>) -> Result<Arc<Torrent>, String> {
+    pub fn agregar(&self, m: Magnet, meta: Option<Meta>) -> Result<Arc<Torrent>, Texto> {
         let mut l = candado(&self.torrents);
         if l.iter().any(|t| t.magnet.info_hash == m.info_hash) {
-            return Err("ese torrent ya está en la lista".into());
+            return Err(tr!("ese torrent ya está en la lista", "that torrent is already in the list"));
         }
-        let t = Torrent::iniciar(self.cfg.clone(), self.dht.clone(), m, meta);
+        let t = Torrent::iniciar(self.cfg.clone(), self.dht.clone(), self.activos.clone(), m, meta);
         l.push(t.clone());
         Ok(t)
     }

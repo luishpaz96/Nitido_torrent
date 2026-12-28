@@ -309,22 +309,19 @@ impl Selector {
         (h, q)
     }
 
-    /// Resumen de las piezas para dibujarlas: un carácter por celda.
-    /// `-` no pedida, `0`-`9` proporción comprobada, `a` descargándose ahora.
+    /// Resumen de las piezas elegidas, para dibujarlas: un carácter por celda.
+    /// `0`-`9` proporción comprobada, `a` descargándose ahora.
     pub fn mapa(&self, celdas: usize) -> String {
-        let n = self.estado.len();
-        let c = n.min(celdas);
+        let q: Vec<Pieza> = self.estado.iter().copied().filter(|e| *e != Pieza::NoQuerida).collect();
+        let c = q.len().min(celdas);
         (0..c)
             .map(|i| {
-                let g = &self.estado[i * n / c..(i + 1) * n / c];
-                let q = g.iter().filter(|e| **e != Pieza::NoQuerida).count();
+                let g = &q[i * q.len() / c..(i + 1) * q.len() / c];
                 let l = g.iter().filter(|e| **e == Pieza::Lista).count();
-                if q == 0 {
-                    '-'
-                } else if l < q && g.iter().any(|e| matches!(e, Pieza::Activa | Pieza::Escribiendo)) {
+                if g.iter().any(|e| matches!(e, Pieza::Activa | Pieza::Escribiendo)) {
                     'a'
                 } else {
-                    (b'0' + (l * 9 / q) as u8) as char
+                    (b'0' + (l * 9 / g.len()) as u8) as char
                 }
             })
             .collect()
@@ -373,7 +370,7 @@ mod pruebas {
     #[test]
     fn seleccion_y_peer_que_se_va() {
         let mut s = sel(&[true, false]);
-        assert_eq!(s.pendientes, 2);
+        assert_eq!((s.pendientes, s.mapa(400).as_str()), (2, "00"));
         assert!(s.elegir(1, &[0x30], 9, true).is_empty(), "sólo tiene piezas que no se quieren");
         let a = s.elegir(1, &[0xff], 9, true);
         assert_eq!(a.len(), 4);
