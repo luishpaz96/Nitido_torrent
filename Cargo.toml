@@ -1,0 +1,21 @@
+[package]
+name = "nitido"
+version = "0.2.0"
+edition = "2021"
+rust-version = "1.78"
+description = "Cliente BitTorrent pequeño y legible: enlaces magnet, sin telemetría, sin anuncios."
+license = "MIT"
+
+# Sólo dos dependencias directas, a propósito:
+#   sha1       comprueba que cada pieza recibida es la correcta (RustCrypto)
+#   getrandom  pide números aleatorios al sistema operativo
+[dependencies]
+sha1 = "0.10"
+getrandom = "0.2"
+
+[profile.release]
+# Un desbordamiento aritmético provocado por datos hostiles detiene ese hilo
+# en lugar de continuar con un número equivocado.
+overflow-checks = true
+lto = true
+codegen-units = 1
