@@ -1,25 +1,38 @@
-// Icono y nombre que Windows muestra para el programa.
+// Icono, nombre, versión y manifiesto que Windows muestra para el programa.
 //
-// Para regenerar los archivos compilados después de cambiar el icono:
+// Para regenerar los archivos compilados después de cambiar algo (la versión
+// aparece aquí, en el manifiesto y en Cargo.toml):
 //   x86_64-w64-mingw32-windres nitido-torrent.rc -O res  -o nitido-torrent.res
 //   x86_64-w64-mingw32-windres nitido-torrent.rc -O coff -o nitido-torrent.o
 1 ICON "nitido-torrent.ico"
+1 24 "nitido-torrent.manifest"
 
 1 VERSIONINFO
+FILEVERSION 0,3,1,0
+PRODUCTVERSION 0,3,1,0
+FILEFLAGSMASK 0x3f
+FILEFLAGS 0x0
+FILEOS 0x40004
 FILETYPE 0x1
+FILESUBTYPE 0x0
 BEGIN
   BLOCK "StringFileInfo"
   BEGIN
-    BLOCK "0c0a04b0"
+    BLOCK "040904b0"
     BEGIN
+      VALUE "CompanyName", "Nitido Torrent (open source)"
       VALUE "FileDescription", "Nitido Torrent"
-      VALUE "ProductName", "Nitido Torrent"
+      VALUE "FileVersion", "0.3.1"
       VALUE "InternalName", "nitido-torrent"
+      VALUE "LegalCopyright", "MIT License"
       VALUE "OriginalFilename", "nitido-torrent.exe"
+      VALUE "ProductName", "Nitido Torrent"
+      VALUE "ProductVersion", "0.3.1"
+      VALUE "Comments", "https://github.com/luishpaz96/Nitido_torrent"
     END
   END
   BLOCK "VarFileInfo"
   BEGIN
-    VALUE "Translation", 0x0c0a, 1200
+    VALUE "Translation", 0x0409, 1200
   END
 END
