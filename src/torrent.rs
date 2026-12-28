@@ -50,7 +50,6 @@ struct Candidato {
     proximo: Option<Instant>,
     conectado: bool,
     vetado: bool,
-    faltas: u32,
 }
 
 pub struct Tracker {
@@ -294,18 +293,14 @@ impl Torrent {
         }
     }
 
-    /// Una pieza llegó corrupta. Si la mandó un solo peer, no hay duda de quién fue.
+    /// Una pieza llegó corrupta. Sólo se veta si la mandó entera un mismo peer;
+    /// si no, `Selector` la repite con uno solo y entonces se sabrá.
     pub fn culpar(&self, autores: &[u64]) {
-        let peers = candado(&self.peers);
-        let mut agenda = candado(&self.agenda);
-        for f in autores.iter().filter_map(|id| peers.get(id)) {
-            let c = agenda.entry(f.dir).or_default();
-            c.faltas += 1;
-            if autores.len() == 1 || c.faltas >= 3 {
-                c.vetado = true;
-                f.vetado.store(true, SeqCst);
-                self.anotar(|| format!("{} vetado: envió datos corruptos", f.dir));
-            }
+        let [autor] = autores else { return };
+        if let Some(f) = candado(&self.peers).get(autor) {
+            candado(&self.agenda).entry(f.dir).or_default().vetado = true;
+            f.vetado.store(true, SeqCst);
+            self.anotar(|| format!("{} vetado: envió datos corruptos", f.dir));
         }
     }
 

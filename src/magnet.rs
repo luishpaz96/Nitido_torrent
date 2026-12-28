@@ -91,7 +91,7 @@ impl Magnet {
         }
         match hash {
             Some(info_hash) => Ok(Magnet { info_hash, nombre, trackers }),
-            None if v2 => Err("este magnet es sólo para BitTorrent v2, que Nítido no admite".into()),
+            None if v2 => Err("este magnet es sólo para BitTorrent v2, que Nitido Torrent no admite".into()),
             None => Err("al magnet le falta el identificador (xt=urn:btih:...)".into()),
         }
     }

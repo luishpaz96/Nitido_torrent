@@ -38,6 +38,15 @@ struct Activa {
     bloques: Vec<Bloque>,
     faltan: usize,
     autores: Vec<u64>,
+    /// Si llegó corrupta con bloques de varios, se repite con uno solo: así,
+    /// si vuelve a fallar, no hay duda de quién miente ni pagan inocentes.
+    unico: Option<u64>,
+}
+
+impl Activa {
+    fn admite(&self, peer: u64) -> bool {
+        self.unico.map_or(true, |u| u == peer)
+    }
 }
 
 pub enum Recibo {
@@ -54,6 +63,8 @@ pub struct Selector {
     disponibles: Vec<u32>,
     activas: BTreeMap<usize, Activa>,
     sin_empezar: usize,
+    /// Piezas que hay que pedir a uno solo, y quiénes ya la dejaron a medias.
+    dudosas: BTreeMap<usize, Vec<u64>>,
     pub pendientes: usize,
     /// Piezas que se pueden ofrecer a otros, en el orden en que llegaron.
     pub anunciables: Vec<u32>,
@@ -85,6 +96,7 @@ impl Selector {
             disponibles: vec![0; n],
             activas: BTreeMap::new(),
             sin_empezar: faltan,
+            dudosas: BTreeMap::new(),
             pendientes: faltan,
             estado,
             meta,
@@ -131,20 +143,26 @@ impl Selector {
             && self.estado.iter().enumerate().any(|(p, e)| matches!(e, Pieza::Falta | Pieza::Activa) && tiene(bits, p))
     }
 
-    pub fn elegir(&mut self, peer: u64, bits: &[u8], cuantos: usize) -> Vec<Pedido> {
+    /// `probado`: este peer ya entregó datos alguna vez.
+    pub fn elegir(&mut self, peer: u64, bits: &[u8], cuantos: usize, probado: bool) -> Vec<Pedido> {
         let mut r = Vec::new();
-        for (&p, a) in self.activas.iter_mut().filter(|(p, _)| tiene(bits, **p)) {
+        for (&p, a) in self.activas.iter_mut().filter(|(p, a)| tiene(bits, **p) && a.admite(peer)) {
             Self::tomar(&self.meta, p, a, peer, cuantos, &mut r, |b| b.pedido_a.is_empty());
             if r.len() >= cuantos {
                 return r;
             }
         }
         while r.len() < cuantos {
-            let Some(p) = self.mas_escasa(bits) else { break };
+            let Some(p) = self.mas_escasa(peer, bits, probado) else { break };
             let largo = self.meta.largo_de(p);
             let n = largo.div_ceil(BLOQUE);
-            let mut a =
-                Activa { datos: vec![0; largo], bloques: vec![Bloque::default(); n], faltan: n, autores: Vec::new() };
+            let mut a = Activa {
+                datos: vec![0; largo],
+                bloques: vec![Bloque::default(); n],
+                faltan: n,
+                autores: Vec::new(),
+                unico: self.dudosas.contains_key(&p).then_some(peer),
+            };
             self.estado[p] = Pieza::Activa;
             self.sin_empezar -= 1;
             Self::tomar(&self.meta, p, &mut a, peer, cuantos, &mut r, |_| true);
@@ -152,7 +170,7 @@ impl Selector {
         }
         // Recta final: no depender de un único peer lento para lo último.
         if self.sin_empezar == 0 && r.is_empty() {
-            for (&p, a) in self.activas.iter_mut().filter(|(p, _)| tiene(bits, **p)) {
+            for (&p, a) in self.activas.iter_mut().filter(|(p, a)| tiene(bits, **p) && a.admite(peer)) {
                 Self::tomar(&self.meta, p, a, peer, cuantos.min(8), &mut r, |b| {
                     b.pedido_a.len() < COPIAS_AL_FINAL && !b.pedido_a.contains(&peer)
                 });
@@ -174,7 +192,13 @@ impl Selector {
         }
     }
 
-    fn mas_escasa(&self, bits: &[u8]) -> Option<usize> {
+    /// Una pieza en exclusiva no se confía a quien nunca entregó nada o ya la
+    /// soltó, salvo que nadie más la tenga.
+    fn mejor_otro(&self, p: usize, peer: u64, probado: bool) -> bool {
+        self.disponibles[p] > 1 && self.dudosas.get(&p).is_some_and(|f| !probado || f.contains(&peer))
+    }
+
+    fn mas_escasa(&self, peer: u64, bits: &[u8], probado: bool) -> Option<usize> {
         if self.sin_empezar == 0 {
             return None;
         }
@@ -182,7 +206,7 @@ impl Selector {
         let salto = dado(n);
         (0..n)
             .map(|k| (k + salto) % n)
-            .filter(|&p| self.estado[p] == Pieza::Falta && tiene(bits, p))
+            .filter(|&p| self.estado[p] == Pieza::Falta && tiene(bits, p) && !self.mejor_otro(p, peer, probado))
             .min_by_key(|&p| self.disponibles[p])
     }
 
@@ -191,6 +215,14 @@ impl Selector {
             if let Some(a) = self.activas.get_mut(&x.pieza) {
                 a.bloques[x.desde / BLOQUE].pedido_a.retain(|q| *q != peer);
             }
+        }
+        // Las que tenía en exclusiva empiezan de cero con otro.
+        let suyas: Vec<usize> = self.activas.iter().filter(|(_, a)| a.unico == Some(peer)).map(|(p, _)| *p).collect();
+        for p in suyas {
+            self.activas.remove(&p);
+            self.dudosas.entry(p).or_default().push(peer);
+            self.estado[p] = Pieza::Falta;
+            self.sin_empezar += 1;
         }
     }
 
@@ -201,6 +233,9 @@ impl Selector {
 
     pub fn recibir(&mut self, peer: u64, x: &Pedido, d: &[u8]) -> Recibo {
         let Some(a) = self.activas.get_mut(&x.pieza) else { return Recibo::Repetido };
+        if !a.admite(peer) {
+            return Recibo::Repetido;
+        }
         let b = &mut a.bloques[x.desde / BLOQUE];
         if b.recibido {
             return Recibo::Repetido;
@@ -220,7 +255,11 @@ impl Selector {
         Recibo::Completa { datos: a.datos, autores: a.autores }
     }
 
-    pub fn rechazar(&mut self, p: usize) {
+    /// La pieza llegó corrupta. `dudosa`: con bloques de más de un peer.
+    pub fn rechazar(&mut self, p: usize, dudosa: bool) {
+        if dudosa {
+            self.dudosas.entry(p).or_default();
+        }
         self.estado[p] = Pieza::Falta;
         self.sin_empezar += 1;
     }
@@ -228,6 +267,7 @@ impl Selector {
     /// Marca la pieza como buena y devuelve los archivos que quedan completos.
     pub fn aceptar(&mut self, p: usize) -> Vec<usize> {
         self.estado[p] = Pieza::Lista;
+        self.dudosas.remove(&p);
         self.pendientes -= 1;
         if self.comparte_entera[p] {
             self.servible[p] = true;
@@ -306,12 +346,12 @@ mod pruebas {
         let mut s = sel(&[true, true]);
         let todo = [0xf0u8];
         s.contar(&todo, true);
-        let a = s.elegir(1, &todo, 100);
+        let a = s.elegir(1, &todo, 100, true);
         assert_eq!(a.iter().map(|p| p.largo).sum::<usize>(), 100_000);
         // Todo pedido a 1: el peer 2 entra en la recta final con copias.
-        let b = s.elegir(2, &todo, 100);
+        let b = s.elegir(2, &todo, 100, true);
         assert_eq!(b.len(), 8.min(a.len()));
-        assert!(s.elegir(2, &todo, 100).is_empty());
+        assert!(s.elegir(2, &todo, 100, true).is_empty());
         let mut acabados = vec![];
         for x in &a {
             match s.recibir(1, x, &vec![1; x.largo]) {
@@ -334,16 +374,44 @@ mod pruebas {
     fn seleccion_y_peer_que_se_va() {
         let mut s = sel(&[true, false]);
         assert_eq!(s.pendientes, 2);
-        assert!(s.elegir(1, &[0x30], 9).is_empty(), "sólo tiene piezas que no se quieren");
-        let a = s.elegir(1, &[0xff], 9);
+        assert!(s.elegir(1, &[0x30], 9, true).is_empty(), "sólo tiene piezas que no se quieren");
+        let a = s.elegir(1, &[0xff], 9, true);
         assert_eq!(a.len(), 4);
         s.liberar(1, &a);
-        assert_eq!(s.elegir(2, &[0xff], 9).len(), 4);
+        assert_eq!(s.elegir(2, &[0xff], 9, true).len(), 4);
         // Pieza corrupta: vuelve a la cola.
         for x in a.iter().filter(|x| x.pieza == 0) {
             s.recibir(2, x, &[0; BLOQUE]);
         }
-        s.rechazar(0);
-        assert_eq!(s.elegir(3, &[0x80], 9).len(), 2);
+        s.rechazar(0, false);
+        assert_eq!(s.elegir(3, &[0x80], 9, true).len(), 2);
+    }
+
+    #[test]
+    fn pieza_dudosa_se_repite_con_uno_solo() {
+        let mut s = sel(&[true, true]);
+        // Dos peers aportan un bloque cada uno y la pieza 0 sale mal.
+        let a = s.elegir(1, &[0x80], 1, true);
+        let b = s.elegir(2, &[0x80], 1, true);
+        s.recibir(1, &a[0], &[0; BLOQUE]);
+        assert!(matches!(s.recibir(2, &b[0], &[0; BLOQUE]), Recibo::Completa { autores, .. } if autores == [1, 2]));
+        s.rechazar(0, true);
+        // Ahora es toda del 2; el 1 no puede ni pedirla ni colar un bloque.
+        let c = s.elegir(2, &[0x80], 1, true);
+        assert_eq!(c.len(), 1);
+        assert!(s.elegir(1, &[0x80], 9, true).is_empty());
+        assert!(matches!(s.recibir(1, &c[0], &[9; BLOQUE]), Recibo::Repetido));
+        // Un peer que no ha entregado nada no la recibe si hay otros con ella.
+        s.contar(&[0x80], true);
+        s.contar(&[0x80], true);
+        // Si el 2 se va a medias, empieza de cero con otro.
+        s.recibir(2, &c[0], &[0; BLOQUE]);
+        s.liberar(2, &[]);
+        assert!(s.elegir(4, &[0x80], 9, false).is_empty());
+        assert!(s.elegir(2, &[0x80], 9, true).is_empty(), "ya la soltó una vez");
+        let d = s.elegir(3, &[0x80], 9, true);
+        assert_eq!(d.len(), 2);
+        s.recibir(3, &d[0], &[0; BLOQUE]);
+        assert!(matches!(s.recibir(3, &d[1], &[0; BLOQUE]), Recibo::Completa { autores, .. } if autores == [3]));
     }
 }

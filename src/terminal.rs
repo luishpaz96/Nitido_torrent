@@ -1,165 +1,68 @@
-//! Nítido: un cliente BitTorrent que se puede leer entero en una tarde.
+//! La versión de terminal: el mismo motor, sin ventana.
 
 #![forbid(unsafe_code)]
 
-mod asociar;
-mod bencode;
-mod conexion;
-mod dht;
-mod disco;
-mod guardado;
-mod magnet;
-mod meta;
-mod red;
-mod selector;
-mod servidor;
-mod torrent;
-mod trackers;
-
-use magnet::Magnet;
-use meta::{es_peligroso, Meta};
-use red::tamano;
+use nitido_torrent::magnet::Magnet;
+use nitido_torrent::meta::{es_peligroso, Meta};
+use nitido_torrent::opciones::{self, Opciones};
+use nitido_torrent::red::tamano;
+use nitido_torrent::torrent::{Fase, Sesion, Torrent};
+use nitido_torrent::{asociar, es_magnet, guardado};
 use std::io::{IsTerminal, Write};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use torrent::{Config, Fase, Sesion, Torrent};
 
-const AYUDA: &str = r#"Nítido, un cliente BitTorrent pequeño y transparente.
+const AYUDA: &str = "\
+Nitido Torrent para la terminal.
 
 Uso:
-  nitido                              abre la interfaz en tu navegador
-  nitido ver   "<magnet o .torrent>"  muestra qué contiene, sin bajarlo
-  nitido bajar "<magnet o .torrent>"  lo baja desde la terminal
-  nitido asociar                      los clics en enlaces magnet abrirán Nítido
-  nitido desasociar                   deshace lo anterior
+  nitido-terminal ver   \"<magnet o .torrent>\"  muestra qué contiene, sin bajarlo
+  nitido-terminal bajar \"<magnet o .torrent>\"  lo baja
+  nitido-terminal asociar                      los clics en magnets abrirán la ventana
+  nitido-terminal desasociar                   deshace lo anterior
 
 Pon siempre el magnet entre comillas: lleva «&», que la terminal interpreta.
 
-Opciones:
-  -o, --carpeta RUTA    dónde guardar (por defecto, «Nitido» en tus descargas)
+Con «bajar» puedes añadir:
       --archivos LISTA  sólo esos archivos, p. ej. 1,3-5 (los números salen con «ver»)
-      --subida KB       límite de subida en KB/s
-      --sin-subir       no enviar nada a otros peers (suele ir más lento)
-      --sembrar         seguir compartiendo al terminar
-      --sin-dht         usar sólo los trackers del magnet
-      --peers N         máximo de conexiones a la vez (60)
-      --puerto N        aceptar conexiones entrantes en ese puerto (por defecto, ninguna)
-      --puerto-interfaz N   puerto fijo para la interfaz
-      --sin-navegador   no abrir el navegador automáticamente
-      --verboso         contar en pantalla cada conexión
-      --red-local       permitir peers y trackers de tu propia red
-      --dht-nodo H:P    nodo de entrada a la DHT (se puede repetir)
-"#;
 
-fn carpeta_por_defecto() -> PathBuf {
-    let casa = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")).map(PathBuf::from);
-    casa.and_then(|c| ["Downloads", "Descargas"].iter().map(|d| c.join(d)).find(|d| d.is_dir()))
-        .unwrap_or_else(|| PathBuf::from("."))
-        .join("Nitido")
-}
+";
 
+#[derive(Default)]
 struct Orden {
     accion: String,
     objetivo: String,
     archivos: Option<String>,
-    navegador: bool,
-    puerto_interfaz: u16,
-    /// Opciones tal como se escribieron, para «asociar».
-    opciones: Vec<String>,
-    cfg: Config,
+    opciones: Opciones,
 }
 
 fn leer_orden() -> Result<Option<Orden>, String> {
-    let mut o = Orden {
-        accion: String::new(),
-        objetivo: String::new(),
-        archivos: None,
-        navegador: true,
-        puerto_interfaz: 0,
-        opciones: Vec::new(),
-        cfg: Config {
-            carpeta: carpeta_por_defecto(),
-            max_peers: 60,
-            limite_subida: None,
-            compartir: true,
-            sembrar: false,
-            usar_dht: true,
-            puerto: None,
-            permitir_local: false,
-            dht_nodos: Vec::new(),
-            verboso: false,
-        },
-    };
+    let mut o = Orden::default();
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
-        // Un enlace lo escribe un desconocido: nada de lo que venga después de
-        // «abrir» se interpreta como opción.
-        if a == "abrir" && o.accion.is_empty() {
-            let resto: Vec<String> = args.collect();
-            if resto.len() != 1 || !es_magnet(&resto[0]) {
-                return Err("el enlace que llegó no es un magnet válido".into());
-            }
-            o.accion = a;
-            o.objetivo = resto.into_iter().next().unwrap();
-            break;
-        }
-        let mut dado = None;
-        let mut valor = || {
-            dado = args.next();
-            dado.clone().ok_or(format!("a «{a}» le falta su valor"))
-        };
-        fn num<T: std::str::FromStr>(s: String) -> Result<T, String> {
-            s.parse().map_err(|_| format!("«{s}» no es un número válido"))
+        if o.opciones.leer(&a, &mut args)? {
+            continue;
         }
         match a.as_str() {
             "-h" | "--help" | "--ayuda" => return Ok(None),
-            "-o" | "--carpeta" => {
-                // Ruta completa: el enlace puede abrirse desde cualquier sitio.
-                let aqui = std::env::current_dir().map_err(|e| e.to_string())?;
-                o.cfg.carpeta = aqui.join(valor()?);
-                let ruta = o.cfg.carpeta.to_str().ok_or("esa ruta tiene caracteres extraños")?.to_string();
-                dado = Some(ruta);
-            }
-            "--archivos" => o.archivos = Some(valor()?),
-            "--subida" => o.cfg.limite_subida = Some(num::<u64>(valor()?)?.clamp(1, 1 << 30) * 1000),
-            "--sin-subir" => o.cfg.compartir = false,
-            "--sembrar" => o.cfg.sembrar = true,
-            "--sin-dht" => o.cfg.usar_dht = false,
-            "--peers" => o.cfg.max_peers = num::<usize>(valor()?)?.clamp(1, 500),
-            "--puerto" => o.cfg.puerto = Some(num(valor()?)?),
-            "--puerto-interfaz" => o.puerto_interfaz = num(valor()?)?,
-            "--sin-navegador" => o.navegador = false,
-            "--verboso" => o.cfg.verboso = true,
-            "--red-local" => o.cfg.permitir_local = true,
-            "--dht-nodo" => o.cfg.dht_nodos.push(valor()?),
-            "ver" | "bajar" | "asociar" | "desasociar" if o.accion.is_empty() => {
-                o.accion = a;
-                continue;
-            }
+            "--archivos" => o.archivos = Some(args.next().ok_or("a «--archivos» le falta la lista")?),
+            "ver" | "bajar" | "asociar" | "desasociar" if o.accion.is_empty() => o.accion = a,
             x if x.starts_with('-') => return Err(format!("no conozco la opción «{x}»")),
-            _ if o.objetivo.is_empty() => {
-                o.objetivo = a;
-                continue;
-            }
+            _ if o.objetivo.is_empty() => o.objetivo = a,
             x => return Err(format!("sobra «{x}» (¿pusiste el magnet entre comillas?)")),
         }
-        if !matches!(a.as_str(), "--sin-navegador" | "--archivos") {
-            o.opciones.push(a);
-            o.opciones.extend(dado);
-        }
+    }
+    if o.accion.is_empty() && o.objetivo.is_empty() {
+        return Ok(None);
+    }
+    if o.accion.is_empty() {
+        o.accion = "bajar".into();
     }
     if matches!(o.accion.as_str(), "ver" | "bajar") && o.objetivo.is_empty() {
         return Err("falta el magnet o el archivo .torrent".into());
     }
-    if o.accion.is_empty() && !o.objetivo.is_empty() {
-        o.accion = "bajar".into();
-    }
     Ok(Some(o))
-}
-
-fn es_magnet(s: &str) -> bool {
-    s.trim_start().get(..7).is_some_and(|c| c.eq_ignore_ascii_case("magnet:"))
 }
 
 fn abrir_objetivo(s: &str) -> Result<(Magnet, Option<Meta>), String> {
@@ -217,7 +120,7 @@ fn terminal(o: Orden) -> Result<(), String> {
             return Ok(());
         }
     }
-    let ses = Sesion::nueva(o.cfg)?;
+    let ses = Sesion::nueva(o.opciones.cfg)?;
     let t = ses.agregar(m, meta)?;
     let r = seguir(&t, solo_ver, o.archivos.as_deref());
     ses.cerrar();
@@ -313,34 +216,18 @@ fn duracion(s: f64) -> String {
     }
 }
 
-fn interfaz(o: Orden) -> Result<(), String> {
-    let magnet = if o.accion == "abrir" { Some(Magnet::leer(&o.objetivo)?) } else { None };
-    if let Some(a) = servidor::Abierta::buscar(&o.cfg.carpeta) {
-        a.mostrar(magnet.as_ref(), o.navegador);
-        return Ok(());
-    }
-    servidor::servir(Sesion::nueva(o.cfg)?, o.puerto_interfaz, o.navegador, magnet, o.opciones)
-}
-
 fn main() {
-    // Con doble clic o desde un enlace, la ventana se cerraría sin dejar leer el error.
-    let suelta = cfg!(windows) && std::env::args().nth(1).map_or(true, |_| std::env::args().any(|a| a == "abrir"));
     let r = match leer_orden() {
-        Ok(None) => return print!("{AYUDA}"),
+        Ok(None) => return print!("{AYUDA}{}", opciones::AYUDA),
         Ok(Some(o)) => match o.accion.as_str() {
-            "" | "abrir" => interfaz(o),
-            "asociar" => asociar::poner(&o.opciones).map(|m| println!("{m}")),
+            "asociar" => asociar::poner(&o.opciones.escritas).map(|m| println!("{m}")),
             "desasociar" => asociar::quitar().map(|m| println!("{m}")),
             _ => terminal(o),
         },
-        Err(e) => Err(format!("{e}\nEscribe «nitido --ayuda» para ver las opciones.")),
+        Err(e) => Err(format!("{e}\nEscribe «nitido-terminal --ayuda» para ver las opciones.")),
     };
     if let Err(e) = r {
         eprintln!("Error: {e}");
-        if suelta {
-            eprintln!("\nPulsa Enter para cerrar.");
-            let _ = std::io::stdin().read_line(&mut String::new());
-        }
         std::process::exit(1);
     }
 }

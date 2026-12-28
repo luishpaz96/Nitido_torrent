@@ -1,0 +1,25 @@
+// Icono y nombre que Windows muestra para el programa.
+//
+// Para regenerar los archivos compilados después de cambiar el icono:
+//   x86_64-w64-mingw32-windres nitido-torrent.rc -O res  -o nitido-torrent.res
+//   x86_64-w64-mingw32-windres nitido-torrent.rc -O coff -o nitido-torrent.o
+1 ICON "nitido-torrent.ico"
+
+1 VERSIONINFO
+FILETYPE 0x1
+BEGIN
+  BLOCK "StringFileInfo"
+  BEGIN
+    BLOCK "0c0a04b0"
+    BEGIN
+      VALUE "FileDescription", "Nitido Torrent"
+      VALUE "ProductName", "Nitido Torrent"
+      VALUE "InternalName", "nitido-torrent"
+      VALUE "OriginalFilename", "nitido-torrent.exe"
+    END
+  END
+  BLOCK "VarFileInfo"
+  BEGIN
+    VALUE "Translation", 0x0c0a, 1200
+  END
+END

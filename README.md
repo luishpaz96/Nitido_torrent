@@ -1,46 +1,65 @@
-# Nítido
+<p align="center"><img src="recursos/logo.svg" alt="Nitido Torrent" width="300"></p>
+
+# Nitido Torrent
 
 Cliente BitTorrent pequeño, escrito en Rust, pensado para que puedas leer lo que hace.
 
 - Abre enlaces **magnet** y archivos **.torrent**.
+- Ventana propia: no usa navegador ni servidor web.
 - Sin anuncios, sin telemetría, sin actualizaciones automáticas, sin cuentas.
-- Dos dependencias directas (`sha1` y `getrandom`); 11 paquetes contando las indirectas. Míralas con `cargo tree`.
-- `#![forbid(unsafe_code)]`: el propio código no usa `unsafe`.
 
 ## Compilar
 
-1. Instala Rust desde <https://rustup.rs> (1.78 o posterior). En Windows, el instalador te pedirá también las herramientas de C++ de Microsoft; acéptalas.
+1. Instala Rust desde <https://rustup.rs> (1.95 o posterior; `rustup update` si ya lo tenías). En Windows, el instalador te pedirá también las herramientas de C++ de Microsoft; acéptalas.
 2. Abre una terminal en esta carpeta:
 
 ```
 cargo build --release --locked
 ```
 
-El programa queda en `target/release/nitido` (`target\release\nitido.exe` en Windows). Es un solo archivo: puedes copiarlo adonde quieras.
+La primera vez tarda unos minutos. En `target/release` quedan dos programas:
 
-`cargo test` ejecuta las pruebas unitarias.
+| Programa | Para qué |
+| --- | --- |
+| `nitido-torrent` (`.exe` en Windows) | La aplicación con ventana |
+| `nitido-terminal` | Lo mismo desde la terminal |
+
+Cada uno es un solo archivo: puedes copiarlo adonde quieras.
 
 ## Usar
 
-**Con interfaz.** Ejecuta `nitido` sin nada más (o haz doble clic). Se abre una página en tu navegador, servida sólo a tu propio equipo. Pega el magnet, revisa qué archivos trae y elige cuáles bajar.
+Abre `nitido-torrent`, pega un magnet (o arrastra un `.torrent` a la ventana), revisa qué archivos trae y elige cuáles bajar.
+
+La franja de colores es tu descarga: cada cara es una parte del archivo. Oscura, falta; blanca, está llegando; de color, ya se comprobó.
+
+**Con un clic en el enlace.** Pulsa «Abrir magnets con un clic». Desde entonces, al hacer clic en un magnet se abre la ventana y te enseña los archivos; no baja nada hasta que elijas. Antes de activarlo, deja el programa en su lugar definitivo: si lo mueves, hay que volver a pulsar.
+
+- Se deshace en el mismo sitio, y los enlaces vuelven al programa que los abría antes.
+- Si en Windows ya habías elegido otro programa para los magnets, cámbialo en Configuración, Aplicaciones, Aplicaciones predeterminadas.
+- En macOS no está disponible: hay que copiar y pegar el enlace.
 
 **Desde la terminal.** Pon siempre el magnet entre comillas, porque lleva `&`:
 
 ```
-nitido ver   "magnet:?xt=urn:btih:..."
-nitido bajar "magnet:?xt=urn:btih:..."
-nitido bajar "magnet:?xt=urn:btih:..." --archivos 1,3-5 -o /ruta/a/mi/carpeta
+nitido-terminal ver   "magnet:?xt=urn:btih:..."
+nitido-terminal bajar "magnet:?xt=urn:btih:..." --archivos 1,3-5 -o /ruta/a/mi/carpeta
 ```
 
-`nitido --ayuda` muestra todas las opciones.
+`nitido-terminal --ayuda` muestra las opciones. Las generales también sirven para la ventana, por ejemplo `nitido-torrent --sin-subir`.
 
-**Con un clic en el enlace.** Pulsa «Abrir los magnets con un clic» en la interfaz, o ejecuta `nitido asociar`. Desde entonces, al hacer clic en un magnet se abre Nítido y te enseña los archivos; no baja nada hasta que elijas. Antes de activarlo, deja el programa en su lugar definitivo: si lo mueves, hay que volver a pulsar el botón.
+Si cierras a media descarga, continúa donde quedó al abrir otra vez. Mientras un archivo no está completo se llama `algo.part`.
 
-- Se deshace con el mismo botón o con `nitido desasociar`, que devuelve los enlaces al programa que los abría antes.
-- Si en Windows ya habías elegido otro programa para los magnets, cámbialo en Configuración, Aplicaciones, Aplicaciones predeterminadas.
-- En macOS no está disponible: hay que copiar y pegar el enlace.
+## De qué depende
 
-Si cortas una descarga, repite el mismo comando (o vuelve a abrir la interfaz) y continúa donde quedó. Mientras un archivo no está completo se llama `algo.part`.
+El motor (red, protocolo, comprobación y disco) está escrito aquí y usa sólo dos bibliotecas: `sha1` y `getrandom`. El propio código no usa `unsafe`.
+
+La ventana se dibuja con [egui](https://github.com/emilk/egui), que trae más de cien paquetes. Sólo dibuja y lee el teclado y el portapapeles; el motor no depende de ella. Si prefieres no incluirla, esto compila únicamente la versión de terminal, con esas dos bibliotecas y nada más:
+
+```
+cargo build --release --locked --no-default-features
+```
+
+Compara con `cargo tree` y `cargo tree --no-default-features`.
 
 ## Qué hace en tu equipo
 
@@ -49,13 +68,13 @@ Si cortas una descarga, repite el mismo comando (o vuelve a abrir la interfaz) y
 - la DHT, la red pública donde los clientes se encuentran sin servidor central (empieza por `router.bittorrent.com`, `dht.transmissionbt.com`, `dht.libtorrent.org` y `router.utorrent.com`; se quita con `--sin-dht`);
 - los peers que tienen ese torrent.
 
-Con nadie más. `--verboso` cuenta cada conexión en pantalla.
+Con nadie más. «Ver detalles» muestra a quién le pregunta y con quién intercambia.
 
-**Escribe en:** la carpeta de descargas, y sólo ahí (`Nitido` dentro de tus descargas, o la que indiques con `-o`). La lista de descargas pendientes está en su subcarpeta `.nitido`, junto con la clave de la interfaz mientras está abierta.
+**Escribe en** la carpeta de descargas (`Nitido Torrent` dentro de tus descargas, o la que indiques con `-o`). La lista de pendientes está en su subcarpeta `.nitido`. Si vienes de la versión 0.2, sigue usando tu carpeta `Nitido`.
 
-Sólo si activas la apertura con un clic, guarda también esa preferencia: en Windows, claves del registro de tu usuario (`HKCU\Software\Nitido`, `HKCU\Software\Classes\magnet`, `HKCU\Software\Classes\Nitido.Magnet` y una entrada en `HKCU\Software\RegisteredApplications`); en Linux, `~/.local/share/applications/nitido.desktop` y tu lista de programas predeterminados.
+Sólo si activas la apertura con un clic, guarda también esa preferencia: en Windows, claves del registro de tu usuario (`HKCU\Software\Nitido`, `HKCU\Software\Classes\magnet`, `HKCU\Software\Classes\Nitido.Magnet` y una entrada en `HKCU\Software\RegisteredApplications`); en Linux, `nitido.desktop` y el icono en `~/.local/share`, y tu lista de programas predeterminados.
 
-**Abre puertos:** ninguno hacia fuera, salvo que uses `--puerto`. La interfaz escucha sólo en `127.0.0.1` y exige una clave aleatoria que cambia en cada arranque.
+**Abre puertos:** ninguno hacia fuera, salvo que uses `--puerto`. La ventana escucha en `127.0.0.1` para recibir los enlaces en los que haces clic; exige una clave aleatoria y sólo entiende «muéstrate» y «agrega este magnet».
 
 ## De qué te protege
 
@@ -67,7 +86,7 @@ Sólo si activas la apertura con un clic, guarda también esa preferencia: en Wi
 
 ## De qué NO te protege
 
-- **Tu IP es visible** para los trackers, los nodos de la DHT que consulta y los peers, como en cualquier cliente BitTorrent. Nítido no la oculta.
+- **Tu IP es visible** para los trackers, los nodos de la DHT que consulta y los peers, como en cualquier cliente BitTorrent. Nitido Torrent no la oculta.
 - **Mientras bajas, también subes** a otros las piezas que ya tienes. Se limita con `--subida` o se apaga con `--sin-subir`. Al terminar deja de compartir, salvo con `--sembrar`.
 - Que un archivo coincida con el magnet significa que es el que publicó su autor, no que sea inofensivo.
 
@@ -81,16 +100,17 @@ Sólo si activas la apertura con un clic, guarda también esa preferencia: en Wi
 
 | Archivo | Qué hace |
 | --- | --- |
-| `main.rs` | Opciones y uso desde la terminal |
 | `magnet.rs`, `bencode.rs`, `meta.rs` | Entender el magnet y los metadatos; limpiar nombres |
 | `trackers.rs`, `dht.rs` | Encontrar peers |
 | `conexion.rs` | Hablar con cada peer |
 | `selector.rs` | Decidir qué pieza pedir a quién |
 | `disco.rs` | Comprobar y guardar |
 | `torrent.rs` | Coordinar todo lo anterior |
-| `servidor.rs`, `interfaz.html` | La interfaz local |
 | `guardado.rs` | Recordar descargas pendientes |
-| `asociar.rs` | Abrir los magnets con un clic |
-| `red.rs` | Filtro de direcciones locales y utilidades |
+| `instancia.rs`, `asociar.rs` | Una sola ventana; abrir magnets con un clic |
+| `red.rs`, `opciones.rs` | Filtro de direcciones locales, utilidades y opciones |
+| `ventana/` | La ventana: `main.rs` la organiza, `foto.rs` resume el estado, `estilo.rs` dibuja |
+| `terminal.rs` | La versión de terminal |
+| `recursos/`, `build.rs` | Logo, letra e icono del `.exe` |
 
-Licencia MIT.
+Licencia MIT. La letra es [Montserrat](https://github.com/JulietaUla/Montserrat), con licencia SIL Open Font (`recursos/fuentes/Montserrat-OFL.txt`).

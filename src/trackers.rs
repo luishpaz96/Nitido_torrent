@@ -66,7 +66,7 @@ pub fn anunciar(url: &str, a: &Anuncio, permitir_local: bool, seguir: &dyn Fn() 
     let u = partir(url).ok_or("dirección mal escrita")?;
     match u.esquema.to_ascii_lowercase().as_str() {
         "udp" | "http" => {}
-        "https" => return Err("usa HTTPS, que Nítido no admite".into()),
+        "https" => return Err("usa HTTPS, que Nitido Torrent no admite".into()),
         _ => return Err("tipo de tracker no admitido".into()),
     }
     let mut total = Respuesta::default();
@@ -181,7 +181,7 @@ fn http(d: SocketAddr, u: &Url, a: &Anuncio) -> Result<Respuesta, String> {
     s.set_read_timeout(Some(paciencia)).map_err(e)?;
     s.set_write_timeout(Some(paciencia)).map_err(e)?;
     let host = if u.host.contains(':') { format!("[{}]", u.host) } else { u.host.to_string() };
-    write!(s, "GET {ruta} HTTP/1.0\r\nHost: {host}:{}\r\nUser-Agent: nitido\r\nConnection: close\r\n\r\n", u.puerto)
+    write!(s, "GET {ruta} HTTP/1.0\r\nHost: {host}:{}\r\nUser-Agent: nitido-torrent\r\nConnection: close\r\n\r\n", u.puerto)
         .map_err(e)?;
     let mut r = Vec::new();
     s.take(2 << 20).read_to_end(&mut r).map_err(e)?;

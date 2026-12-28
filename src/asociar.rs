@@ -1,4 +1,4 @@
-//! Que un clic en un enlace magnet abra Nítido.
+//! Que un clic en un enlace magnet abra Nitido Torrent.
 //!
 //! Sólo se hace si lo pides, sólo para tu usuario (sin permisos de
 //! administrador) y se puede deshacer: se guarda qué programa los abría antes.
@@ -12,19 +12,42 @@ use std::process::{Command, Stdio};
 
 pub const POSIBLE: bool = cfg!(windows) || cfg!(all(unix, not(target_os = "macos")));
 
+/// El símbolo del logo, para el menú de aplicaciones de Linux.
+const ICONO: &str = include_str!("../recursos/icono.svg");
+
 fn programa() -> Result<String, String> {
-    let p = std::env::current_exe().map_err(|e| format!("no sé dónde está el programa: {e}"))?;
+    let mut p = std::env::current_exe().map_err(|e| format!("no sé dónde está el programa: {e}"))?;
+    // Los enlaces los abre la ventana, aunque se pida desde la terminal.
+    if p.file_stem().is_some_and(|n| n == "nitido-terminal") {
+        p.set_file_name(format!("nitido-torrent{}", std::env::consts::EXE_SUFFIX));
+        if !p.is_file() {
+            return Err("no encuentro «nitido-torrent» junto a este programa".into());
+        }
+    }
     p.into_os_string().into_string().map_err(|_| "la ruta del programa tiene caracteres extraños".into())
 }
 
 /// Herramienta del sistema por su ruta completa: así nadie puede colar otra
-/// con el mismo nombre en la carpeta donde esté Nítido.
-pub fn de_windows(nombre: &str) -> PathBuf {
+/// con el mismo nombre en la carpeta donde esté Nitido Torrent.
+fn de_windows(nombre: &str) -> PathBuf {
     let raiz = std::env::var_os("SystemRoot").map_or_else(|| PathBuf::from(r"C:\Windows"), PathBuf::from);
     raiz.join("System32").join(nombre)
 }
 
+/// Abre una carpeta con el explorador de archivos.
+pub fn abrir_carpeta(ruta: &std::path::Path) {
+    let mut c = if cfg!(windows) {
+        Command::new(de_windows(r"..\explorer.exe"))
+    } else {
+        Command::new(if cfg!(target_os = "macos") { "open" } else { "xdg-open" })
+    };
+    let _ = c.arg(ruta).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
+}
+
 fn correr(mut c: Command) -> Option<String> {
+    // Que no parpadee una ventana negra al consultar el registro.
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::creation_flags(&mut c, 0x0800_0000);
     let s = c.stdin(Stdio::null()).stderr(Stdio::null()).output().ok()?;
     s.status.success().then(|| String::from_utf8_lossy(&s.stdout).into_owned())
 }
@@ -138,17 +161,18 @@ mod windows {
         }
         // Para que aparezca en Configuración > Aplicaciones predeterminadas.
         let cap = format!(r"{DATOS}\Capabilities");
-        escribir(&cap, Some("ApplicationName"), "Nitido")?;
+        escribir(&cap, Some("ApplicationName"), "Nitido Torrent")?;
+        escribir(&cap, Some("ApplicationIcon"), &format!("{},0", programa()?))?;
         escribir(&cap, Some("ApplicationDescription"), "Cliente BitTorrent")?;
         escribir(&format!(r"{cap}\URLAssociations"), Some("magnet"), "Nitido.Magnet")?;
         escribir(REGISTRADAS, Some("Nitido"), r"Software\Nitido\Capabilities")?;
         escribir(DATOS, Some("Ruta"), &huella().unwrap_or_default())?;
         Ok(if otro_elegido() {
             "Falta un paso: Windows tiene elegido otro programa. En Configuración, Aplicaciones, Aplicaciones \
-             predeterminadas, busca «magnet» y elige Nitido."
+             predeterminadas, busca «magnet» y elige Nitido Torrent."
                 .into()
         } else {
-            "Listo: los enlaces magnet se abrirán con Nítido. Si el navegador pregunta, acepta.".into()
+            "Listo: los enlaces magnet se abrirán con Nitido Torrent. Si el navegador pregunta, acepta.".into()
         })
     }
 
@@ -162,7 +186,7 @@ mod windows {
         reg(&["delete", PROPIA, "/f"]);
         reg(&["delete", REGISTRADAS, "/v", "Nitido", "/f"]);
         reg(&["delete", DATOS, "/f"]);
-        Ok("Los enlaces magnet ya no se abren con Nítido.".into())
+        Ok("Los enlaces magnet ya no se abren con Nitido Torrent.".into())
     }
 }
 
@@ -180,6 +204,12 @@ mod linux {
             .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share")))
             .ok_or("no encuentro tu carpeta personal")?;
         Ok(datos.join("applications").join(NOMBRE))
+    }
+
+    /// El icono va junto a los demás de tu usuario, en `icons`.
+    fn icono() -> Result<PathBuf, String> {
+        let datos = archivo()?.parent().and_then(|p| p.parent()).ok_or("ruta inesperada")?.to_path_buf();
+        Ok(datos.join("icons/hicolor/scalable/apps/nitido-torrent.svg"))
     }
 
     fn xdg_mime(args: &[&str]) -> Option<String> {
@@ -254,24 +284,29 @@ mod linux {
         let antes = actual().ok_or("falta la herramienta xdg-mime (paquete xdg-utils)")?;
         let antes = if antes == NOMBRE { anterior().unwrap_or_default() } else { antes };
         let s = format!(
-            "[Desktop Entry]\nType=Application\nName=Nítido\nComment=Cliente BitTorrent\nExec={}\nTerminal=false\n\
+            "[Desktop Entry]\nType=Application\nName=Nitido Torrent\nComment=Cliente BitTorrent\nExec={}\nIcon=nitido-torrent\nTerminal=false\n\
              Categories=Network;FileTransfer;P2P;\nMimeType={TIPO};\nX-Nitido-Anterior={antes}\n",
             orden(&programa()?, opciones)?
         );
         let dir = a.parent().unwrap();
         fs::create_dir_all(dir).and_then(|_| fs::write(&a, s)).map_err(|e| format!("no se pudo guardar: {e}"))?;
+        // Sin icono también funciona, así que un fallo aquí no detiene nada.
+        if let Ok(i) = icono() {
+            let _ = fs::create_dir_all(i.parent().unwrap()).and_then(|_| fs::write(&i, super::ICONO));
+        }
         xdg_mime(&["default", NOMBRE, TIPO]).ok_or("xdg-mime no aceptó el cambio")?;
-        Ok("Listo: los enlaces magnet se abrirán con Nítido. Si el navegador pregunta, acepta.".into())
+        Ok("Listo: los enlaces magnet se abrirán con Nitido Torrent. Si el navegador pregunta, acepta.".into())
     }
 
     pub fn quitar() -> Result<String, String> {
         let antes = anterior();
         let era = actual().as_deref() == Some(NOMBRE);
         let _ = fs::remove_file(archivo()?);
+        let _ = fs::remove_file(icono()?);
         if let Some(x) = antes.filter(|_| era) {
             xdg_mime(&["default", &x, TIPO]);
         }
-        Ok("Los enlaces magnet ya no se abren con Nítido.".into())
+        Ok("Los enlaces magnet ya no se abren con Nitido Torrent.".into())
     }
 }
 

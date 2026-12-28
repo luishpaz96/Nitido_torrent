@@ -12,19 +12,22 @@ use crate::torrent::{Fase, Sesion, Torrent};
 use std::collections::HashMap;
 use std::fs;
 use std::path::PathBuf;
-use std::sync::atomic::Ordering::SeqCst;
+use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+use std::sync::Arc;
+use std::thread::JoinHandle;
+use std::time::Duration;
 
-pub struct Guardado {
+struct Guardado {
     dir: PathBuf,
     escrito: HashMap<String, String>,
 }
 
 impl Guardado {
-    pub fn nuevo(ses: &Sesion) -> Guardado {
+    fn nuevo(ses: &Sesion) -> Guardado {
         Guardado { dir: ses.cfg.carpeta.join(".nitido"), escrito: HashMap::new() }
     }
 
-    pub fn restaurar(&mut self, ses: &Sesion) {
+    fn restaurar(&mut self, ses: &Sesion) {
         let Ok(l) = fs::read_dir(&self.dir) else { return };
         for p in l.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "txt")) {
             let Ok(s) = fs::read_to_string(&p) else { continue };
@@ -48,7 +51,7 @@ impl Guardado {
     }
 
     /// Pone al día los archivos; se llama cada par de segundos.
-    pub fn sincronizar(&mut self, ses: &Sesion) {
+    fn sincronizar(&mut self, ses: &Sesion) {
         let vivos = candado(&ses.torrents).clone();
         let mut ahora = HashMap::new();
         for t in vivos.iter().filter(|t| t.fase() != Fase::Completo) {
@@ -86,6 +89,40 @@ impl Guardado {
         });
         let pausa = if t.pausado.load(SeqCst) { "pausa" } else { "" };
         format!("{}\n{}\n{pausa}\n{}", t.magnet.escribir(), e.join(","), if t.meta.get().is_some() { "info" } else { "" })
+    }
+}
+
+/// Restaura la lista y la mantiene al día hasta que se suelta.
+pub struct Vigia {
+    salir: Arc<AtomicBool>,
+    hilo: Option<JoinHandle<()>>,
+}
+
+impl Vigia {
+    pub fn nuevo(ses: Arc<Sesion>) -> Vigia {
+        let salir = Arc::new(AtomicBool::new(false));
+        let s = salir.clone();
+        let mut g = Guardado::nuevo(&ses);
+        g.restaurar(&ses);
+        let hilo = std::thread::spawn(move || loop {
+            for _ in 0..10 {
+                if s.load(SeqCst) {
+                    return g.sincronizar(&ses);
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            g.sincronizar(&ses);
+        });
+        Vigia { salir, hilo: Some(hilo) }
+    }
+}
+
+impl Drop for Vigia {
+    fn drop(&mut self) {
+        self.salir.store(true, SeqCst);
+        if let Some(h) = self.hilo.take() {
+            let _ = h.join();
+        }
     }
 }
 

@@ -337,7 +337,7 @@ fn nombre_de_id(id: &[u8; 20]) -> String {
         b"DE" => "Deluge",
         b"BI" => "BiglyBT",
         b"AZ" => "Vuze",
-        b"NI" => "Nítido",
+        b"NI" => "Nitido Torrent",
         _ => return String::new(),
     };
     cod.to_string()
@@ -383,7 +383,7 @@ impl Conexion {
         }
         let mut d = vec![
             ("m", dicc(m)),
-            ("v", Valor::Bytes("Nitido 0.1".into())),
+            ("v", Valor::Bytes(concat!("Nitido Torrent ", env!("CARGO_PKG_VERSION")).into())),
             ("reqq", Valor::Entero(250)),
         ];
         if let Some(m) = meta {
@@ -545,7 +545,7 @@ impl Conexion {
         if sha1(datos) != meta.huellas[p] {
             t.anotar(|| format!("pieza {p} corrupta; se descarta y se vuelve a pedir"));
             if let Some(s) = candado(&t.selector).as_mut() {
-                s.rechazar(p);
+                s.rechazar(p, autores.len() > 1);
             }
             return t.culpar(autores);
         }
@@ -684,7 +684,12 @@ impl Conexion {
         }
         // Se repone la cola de pedidos cuando baja a la mitad.
         if self.pendientes.len() <= self.objetivo / 2 {
-            let nuevos = s.elegir(self.id, &self.bits, self.objetivo - self.pendientes.len());
+            let nuevos = s.elegir(
+                self.id,
+                &self.bits,
+                self.objetivo - self.pendientes.len(),
+                self.ficha.bajado.load(SeqCst) > 0,
+            );
             drop(sel);
             if self.pendientes.is_empty() && !nuevos.is_empty() {
                 self.ultimo_bloque = Instant::now();
